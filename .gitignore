@@ -1,0 +1,16 @@
+# 运行时零 npm 依赖；node_modules 只用于构建前端
+node_modules/
+frontend/node_modules/
+
+# 构建/运行产物
+*.log
+out/
+*.tmp
+*.tmp.png
+.guada/
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

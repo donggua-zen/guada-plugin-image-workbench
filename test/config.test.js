@@ -1,0 +1,139 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  readConfig,
+  publicProviders,
+  publicConfig,
+  normalizeProviders,
+  clampInt,
+} = require("../lib/config");
+
+test("readConfig 空配置返回空供应商/模型与默认生成参数", () => {
+  const cfg = readConfig({});
+  assert.deepEqual(cfg.imageProviders, []);
+  assert.deepEqual(cfg.imageModels, []);
+  assert.equal(cfg.defaultSize, "1024x1024");
+  assert.equal(cfg.timeoutSec, 120);
+  assert.equal(cfg.i2iTransport, "auto");
+  assert.equal(clampInt("999", 120, 30, 300), 300);
+  assert.equal(clampInt("x", 120, 30, 300), 120);
+});
+
+test("同一宿主供应商可添加多次，只按配置 id 去重", () => {
+  const cfg = readConfig({
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1", baseUrl: "https://relay.test/v1/" },
+      { id: "host:p1", kind: "host", hostProviderId: "p1" },
+      { id: "host:p1:second", kind: "host", hostProviderId: "p1", name: "P1 二号" },
+      { id: "manual:m1", kind: "manual", name: "M1", baseUrl: "https://manual.test/v1/", apiKey: "sk-m1" },
+      { id: "bad", kind: "manual", baseUrl: "https://bad.test" },
+      { id: "manual:m2", kind: "manual", name: "M2", baseUrl: "" },
+    ],
+  });
+  assert.deepEqual(cfg.imageProviders, [
+    {
+      id: "host:p1",
+      kind: "host",
+      hostProviderId: "p1",
+      name: "P1",
+      baseUrl: "https://relay.test/v1",
+    },
+    {
+      id: "host:p1:second",
+      kind: "host",
+      hostProviderId: "p1",
+      name: "P1 二号",
+      baseUrl: "",
+    },
+    {
+      id: "manual:m1",
+      kind: "manual",
+      name: "M1",
+      baseUrl: "https://manual.test/v1",
+      apiKey: "sk-m1",
+    },
+  ]);
+});
+
+test("readConfig 只保留属于现有供应商的模型并去重", () => {
+  const cfg = readConfig({
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1" },
+      { id: "manual:m1", kind: "manual", baseUrl: "https://m1.test/v1" },
+    ],
+    imageModels: [
+      { providerConfigId: "host:p1", model: " image-a " },
+      { providerConfigId: "host:p1", model: "image-a" },
+      { providerConfigId: "manual:m1", model: "image-b" },
+      { providerConfigId: "missing", model: "image-c" },
+      { providerConfigId: "manual:m1", model: "" },
+    ],
+  });
+  assert.deepEqual(cfg.imageModels, [
+    { id: "host:p1:image-a", providerConfigId: "host:p1", model: "image-a", maxReferences: 1 },
+    { id: "manual:m1:image-b", providerConfigId: "manual:m1", model: "image-b", maxReferences: 1 },
+  ]);
+});
+
+test("显式空供应商/模型不回填任何默认值", () => {
+  const cfg = readConfig({ imageProviders: [], imageModels: [] });
+  assert.deepEqual(cfg.imageProviders, []);
+  assert.deepEqual(cfg.imageModels, []);
+});
+
+test("publicProviders 按宿主凭据计算状态且不泄露手动 Key", () => {
+  const cfg = readConfig({
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "Saved" },
+      { id: "host:p2", kind: "host", hostProviderId: "p2" },
+      { id: "manual:m1", kind: "manual", name: "M1", baseUrl: "https://m1.test/v1", apiKey: "sk-secret" },
+    ],
+  });
+  const providers = publicProviders(cfg, [
+    { id: "p1", name: "Host One", protocol: "openai", hasCredentials: true },
+  ]);
+  assert.deepEqual(providers, [
+    {
+      id: "host:p1",
+      kind: "host",
+      name: "Saved",
+      hostProviderId: "p1",
+      baseUrl: "",
+      hasApiKey: true,
+      available: true,
+    },
+    {
+      id: "host:p2",
+      kind: "host",
+      name: "p2",
+      hostProviderId: "p2",
+      baseUrl: "",
+      hasApiKey: false,
+      available: false,
+    },
+    {
+      id: "manual:m1",
+      kind: "manual",
+      name: "M1",
+      hostProviderId: "",
+      baseUrl: "https://m1.test/v1",
+      hasApiKey: true,
+      available: true,
+    },
+  ]);
+  assert.equal(JSON.stringify(providers).includes("sk-secret"), false);
+});
+
+test("publicConfig 不包含任何供应商 Key", () => {
+  const cfg = readConfig({
+    imageProviders: [
+      { id: "manual:m1", kind: "manual", name: "M1", baseUrl: "https://m1.test/v1", apiKey: "sk-secret" },
+    ],
+    imageModels: [{ providerConfigId: "manual:m1", model: "image-a" }],
+  });
+  const publicValue = publicConfig(cfg, publicProviders(cfg, []));
+  assert.equal(JSON.stringify(publicValue).includes("sk-secret"), false);
+  assert.equal(JSON.stringify(publicValue).includes('"apiKey"'), false);
+});

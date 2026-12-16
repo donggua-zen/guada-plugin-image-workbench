@@ -1,0 +1,11 @@
+/* Business wrappers supply width/spacing, not primitive geometry. */
+.ui-field-mount{min-width:0;width:100%}
+.quantity-row>.ui-mount{display:block;width:85px}
+.quantity-row>span:first-child{flex:1}
+.seed-field .ui-field-mount{flex:1}
+.advanced-content .ui-field-mount{margin-top:5px;margin-bottom:11px}
+.gallery-search .ui-field-mount{width:150px}
+.gallery-search{border:0;padding:0;height:auto}
+.settings-dialog>.ui-field-mount{margin-bottom:10px}
+.connection-footer,.connection-footer footer{display:flex;justify-content:flex-end;gap:8px}
+.gd-dialog .dialog-label{margin-top:12px}

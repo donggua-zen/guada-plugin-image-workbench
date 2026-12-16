@@ -1,0 +1,9 @@
+/* Laptop-height density for the params panel. */
+@media(min-width:601px) and (max-height:850px){
+.field-label{margin-bottom:6px}
+.ratio-label{margin-top:13px}
+.ratios button{height:56px;gap:5px}
+.quantity-row{margin-top:14px;margin-bottom:13px}
+.advanced summary{height:37px}
+.helper-note{margin-top:10px}
+}
