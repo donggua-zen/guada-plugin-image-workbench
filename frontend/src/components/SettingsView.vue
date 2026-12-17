@@ -152,6 +152,16 @@
                   <GdInputNumber v-model="workflow.timeoutSec" :min="30" :max="300" />
                 </div>
                 <div class="wb-settings-field">
+                  <label>最大并发请求数</label>
+                  <GdInputNumber v-model="workflow.maxConcurrency" :min="1" :max="16" aria-label="最大并发请求数" />
+                  <small>同时向上游发起的批次请求上限，默认 4。</small>
+                </div>
+                <div class="wb-settings-field">
+                  <label>每批最大数量 n</label>
+                  <GdInputNumber v-model="workflow.batchSize" :min="1" :max="maxCount" aria-label="每批最大数量" />
+                  <small>每次上游请求携带的 n，默认 1；生成总数会按 n 拆成多批。</small>
+                </div>
+                <div class="wb-settings-field">
                   <label>图生图通道</label>
                   <GdSelect
                     v-model="workflow.i2iTransport"
@@ -336,12 +346,7 @@
                       class="wb-model-row"
                       role="listitem"
                     >
-                      <GdCheckbox
-                        :model-value="true"
-                        @change="(checked) => toggleModelEntry(entry, checked)"
-                      >
-                        <span class="wb-model-name" :title="entry.model">{{ entry.model }}</span>
-                      </GdCheckbox>
+                      <span class="wb-model-name" :title="entry.model">{{ entry.model }}</span>
                       <label class="wb-model-refs" title="该模型最多支持的参考图数量">
                         <span>参考图</span>
                         <GdInputNumber
@@ -352,6 +357,21 @@
                           aria-label="最多参考图数量"
                         />
                       </label>
+                      <button
+                        type="button"
+                        class="wb-model-remove"
+                        :aria-label="`移除模型 ${entry.model}`"
+                        title="移除模型（保存后生效）"
+                        @click="removeModelEntry(entry)"
+                      >
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3 5h14"></path>
+                          <path d="M7.5 3h5"></path>
+                          <path d="M5 5l.7 11a1 1 0 0 0 1 .9h6.6a1 1 0 0 0 1-.9L15 5"></path>
+                          <path d="M8.5 8v6M11.5 8v6"></path>
+                        </svg>
+                        <span>移除</span>
+                      </button>
                     </div>
                     <p v-if="!filteredCurrentModels.length" class="wb-model-empty">
                       {{
@@ -624,6 +644,8 @@ const workflow = reactive({
   storageDir: props.settings?.storageDir || "",
   timeoutSec: Number(props.settings?.timeoutSec) || 120,
   i2iTransport: props.settings?.i2iTransport || "auto",
+  maxConcurrency: Number(props.settings?.maxConcurrency) || 4,
+  batchSize: Number(props.settings?.batchSize) || 1,
 });
 const chatTool = reactive({
   enabled: props.settings?.chatToolEnabled === true,
@@ -667,6 +689,8 @@ function syncFromSettings() {
   workflow.storageDir = props.settings?.storageDir || "";
   workflow.timeoutSec = Number(props.settings?.timeoutSec) || 120;
   workflow.i2iTransport = props.settings?.i2iTransport || "auto";
+  workflow.maxConcurrency = Number(props.settings?.maxConcurrency) || 4;
+  workflow.batchSize = Number(props.settings?.batchSize) || 1;
   chatTool.enabled = props.settings?.chatToolEnabled === true;
   chatTool.modelId = props.settings?.chatToolModelId || "";
   chatTool.prompt = props.settings?.chatToolPrompt || DEFAULT_CHAT_TOOL_PROMPT;
@@ -888,9 +912,13 @@ function clearProviderKey() {
   provider.hasApiKey = false;
 }
 
-function toggleModelEntry(entry: ImageModelEntry, checked: boolean) {
-  if (checked) return;
-  const index = models.findIndex((item) => item.id === entry.id);
+function removeModelEntry(entry: ImageModelEntry) {
+  const index = models.findIndex(
+    (item) =>
+      item.id === entry.id ||
+      (item.providerConfigId === entry.providerConfigId &&
+        item.model === entry.model),
+  );
   if (index >= 0) models.splice(index, 1);
 }
 
@@ -1131,7 +1159,14 @@ function resetDraft() {
     preferences: Preferences;
     providers: ProviderDraftView[];
     models: ImageModelEntry[];
-    workflow: { defaultSize: string; storageDir: string; timeoutSec: number; i2iTransport: string };
+    workflow: {
+      defaultSize: string;
+      storageDir: string;
+      timeoutSec: number;
+      i2iTransport: string;
+      maxConcurrency: number;
+      batchSize: number;
+    };
     chatTool: { enabled: boolean; modelId: string; prompt: string };
   };
   Object.assign(draft, previous.preferences);
@@ -1202,6 +1237,8 @@ function save() {
       chatToolPrompt: chatTool.prompt.trim() || DEFAULT_CHAT_TOOL_PROMPT,
       timeoutSec: Number(workflow.timeoutSec) || 120,
       i2iTransport: workflow.i2iTransport as SettingsConfig["i2iTransport"],
+      maxConcurrency: Math.max(1, Math.min(16, Number(workflow.maxConcurrency) || 4)),
+      batchSize: Math.max(1, Math.min(maxCount.value, Number(workflow.batchSize) || 1)),
     },
   };
   saved.value = snapshot();
@@ -1345,7 +1382,7 @@ const formatOptions = computed(() =>
 .wb-settings-layout{display:grid;grid-template-columns:238px minmax(0,1fr);gap:26px;align-items:start}.wb-provider-list{position:sticky;top:0}.wb-settings-eyebrow{color:var(--gd-color-text-gray);font-size:12px;margin-bottom:12px}
 .wb-provider{width:100%;height:32px;display:flex;align-items:center;text-align:left;gap:6px;padding:0 8px;margin-bottom:2px;border:1px solid transparent;border-radius:8px;color:var(--gd-color-text);background:transparent;cursor:pointer;white-space:normal}.wb-provider:hover{background:var(--gd-color-sidebar-bg-hover);color:var(--gd-color-sidebar-text-hover)}.wb-provider.selected{background:var(--gd-color-sidebar-bg-active);color:var(--gd-color-sidebar-text-active)}.wb-provider:focus-visible{outline:2px solid var(--gd-color-primary);outline-offset:2px}
 .wb-provider-icon{display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;background:var(--gd-color-bg-hover);border-radius:6px;color:var(--gd-color-text-gray)}.wb-provider-icon svg{width:16px;height:16px}.wb-provider-copy{flex:1;min-width:0}.wb-provider-copy strong{font-size:13px;font-weight:500;display:block;line-height:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wb-provider-copy small{display:block;font-size:11px;color:var(--gd-color-text-gray);line-height:18px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wb-provider-count{flex:none;font-size:11px;color:var(--gd-color-text-gray);font-variant-numeric:tabular-nums}.wb-general-item{margin-bottom:2px}.wb-sidebar-divider{height:1px;background:var(--gd-color-border);margin:4px 10px 10px}.wb-provider-warn{flex:none;width:16px;height:16px;border-radius:50%;background:var(--gd-color-danger,#c44455);color:#fff;font-size:11px;line-height:16px;text-align:center}.wb-provider-note{padding:6px 10px}.wb-provider-add{margin-top:6px}.wb-settings-security{display:flex;gap:8px;border-top:1px solid var(--gd-color-border);margin:20px 10px 0;padding-top:16px;color:var(--gd-color-text-gray)}.wb-settings-security>svg{width:16px;height:16px;flex-shrink:0;margin-top:4px}.wb-settings-security p{font-size:11px;margin:0;line-height:19px}
-.wb-settings-content{min-width:0}.wb-settings-card{border:1px solid var(--gd-color-border);border-radius:10px;margin-bottom:18px;background:var(--gd-color-surface,#fff);overflow:hidden}.wb-settings-card>header{padding:19px 22px 0}.wb-settings h3{margin:0;font-size:15px;line-height:22px;font-weight:600}.wb-settings-card>header p{font-size:12px;margin-top:3px}.wb-settings-fields{padding:20px 22px;display:grid;gap:18px}.wb-settings-field{min-width:0;display:flex;flex-direction:column;gap:7px}.wb-settings-field :deep(.gd-view-switch){align-self:flex-start}.wb-settings-field :deep(.gd-input){background-color:var(--gd-color-input-bg,var(--gd-color-surface,#fff))}.wb-settings-field :deep(input:-webkit-autofill){-webkit-box-shadow:0 0 0 1000px var(--gd-color-input-bg,#fff) inset;-webkit-text-fill-color:var(--gd-color-text)}.wb-settings-field>label{font-size:13px;line-height:20px;height:20px;display:flex;align-items:center;gap:5px}.wb-settings-field label>span{font-size:11px;line-height:20px;color:var(--gd-color-text-gray);flex:none}.wb-settings-field>small{color:var(--gd-color-text-gray);font-size:11px;line-height:18px}.wb-settings-field :deep(.gd-input-number){width:100%}.wb-model-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.wb-model-toolbar :deep(.gd-input){flex:1;min-width:160px}.wb-model-list{max-height:280px;overflow:auto;border:1px solid var(--gd-color-border);border-radius:8px;background:var(--gd-color-surface,#fff)}.wb-model-row{display:flex;align-items:center;min-width:0;padding:5px 8px;border-radius:6px}.wb-model-row:hover{background:var(--gd-color-bg-hover)}.wb-model-row :deep(.gd-checkbox){flex:1;min-width:0}.wb-model-refs{display:flex;align-items:center;gap:6px;flex:none;color:var(--gd-color-text-gray);font-size:11px;line-height:16px}.wb-model-refs :deep(.gd-input){width:76px}.wb-model-row :deep(.gd-checkbox__label){flex:1;min-width:0}.wb-model-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.wb-model-empty{margin:0;padding:18px 12px;text-align:center;font-size:12px;color:var(--gd-color-text-gray)}.wb-model-add{display:flex;align-items:center;gap:8px}.wb-model-add :deep(.gd-input){flex:1;min-width:0}.wb-provider-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--gd-color-text-gray)}.wb-provider-empty{padding:28px 12px;border:1px dashed var(--gd-color-border);border-radius:8px;text-align:center}.wb-provider-empty p{margin:0 0 14px;color:var(--gd-color-text-gray);font-size:12px}.wb-key-clear{align-self:flex-start}
+.wb-settings-content{min-width:0}.wb-settings-card{border:1px solid var(--gd-color-border);border-radius:10px;margin-bottom:18px;background:var(--gd-color-surface,#fff);overflow:hidden}.wb-settings-card>header{padding:19px 22px 0}.wb-settings h3{margin:0;font-size:15px;line-height:22px;font-weight:600}.wb-settings-card>header p{font-size:12px;margin-top:3px}.wb-settings-fields{padding:20px 22px;display:grid;gap:18px}.wb-settings-field{min-width:0;display:flex;flex-direction:column;gap:7px}.wb-settings-field :deep(.gd-view-switch){align-self:flex-start}.wb-settings-field :deep(.gd-input){background-color:var(--gd-color-input-bg,var(--gd-color-surface,#fff))}.wb-settings-field :deep(input:-webkit-autofill){-webkit-box-shadow:0 0 0 1000px var(--gd-color-input-bg,#fff) inset;-webkit-text-fill-color:var(--gd-color-text)}.wb-settings-field>label{font-size:13px;line-height:20px;height:20px;display:flex;align-items:center;gap:5px}.wb-settings-field label>span{font-size:11px;line-height:20px;color:var(--gd-color-text-gray);flex:none}.wb-settings-field>small{color:var(--gd-color-text-gray);font-size:11px;line-height:18px}.wb-settings-field :deep(.gd-input-number){width:100%}.wb-model-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.wb-model-toolbar :deep(.gd-input){flex:1;min-width:160px}.wb-model-list{max-height:280px;overflow:auto;border:1px solid var(--gd-color-border);border-radius:8px;background:var(--gd-color-surface,#fff)}.wb-model-row{display:flex;align-items:center;min-width:0;gap:10px;padding:5px 8px;border-radius:6px}.wb-model-row:hover{background:var(--gd-color-bg-hover)}.wb-model-row :deep(.gd-checkbox){flex:1;min-width:0}.wb-model-refs{display:flex;align-items:center;gap:6px;flex:none;color:var(--gd-color-text-gray);font-size:11px;line-height:16px}.wb-model-refs :deep(.gd-input){width:76px}.wb-model-remove{width:auto;height:24px;flex:none;padding:0 6px;border:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;gap:4px;background:transparent;color:var(--gd-color-text-gray);font-size:11px;line-height:16px;cursor:pointer}.wb-model-remove:hover{background:var(--gd-color-bg-hover);color:var(--gd-color-danger,#c44455)}.wb-model-remove svg{width:14px;height:14px}.wb-model-row :deep(.gd-checkbox__label){flex:1;min-width:0}.wb-model-name{flex:1;min-width:0;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.wb-model-empty{margin:0;padding:18px 12px;text-align:center;font-size:12px;color:var(--gd-color-text-gray)}.wb-model-add{display:flex;align-items:center;gap:8px}.wb-model-add :deep(.gd-input){flex:1;min-width:0}.wb-provider-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--gd-color-text-gray)}.wb-provider-empty{padding:28px 12px;border:1px dashed var(--gd-color-border);border-radius:8px;text-align:center}.wb-provider-empty p{margin:0 0 14px;color:var(--gd-color-text-gray);font-size:12px}.wb-key-clear{align-self:flex-start}
 .wb-settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.wb-settings-inline{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.wb-settings-wide{grid-column:1/-1}.wb-settings-card>footer{padding:12px 22px;border-top:1px solid var(--gd-color-border);font-size:11px;color:var(--gd-color-text-gray)}.wb-settings-footer-actions{display:flex;gap:8px}.wb-settings-toggle{margin:0 22px;padding:16px 0;border-top:1px solid var(--gd-color-border)}.wb-settings-toggle strong{font-size:13px;font-weight:400;display:block}.wb-settings-toggle small{color:var(--gd-color-text-gray);font-size:11px;line-height:18px;display:block;margin-top:4px}.wb-settings-toggle :deep(.gd-switch){flex-shrink:0}
 .wb-settings-save{padding:4px 0 12px;font-size:12px;color:var(--gd-color-text-gray)}.wb-settings-save>div{display:flex;gap:10px}.wb-settings-button-icon{width:16px;height:16px}.wb-settings-feedback{border:1px solid var(--gd-color-border);padding:12px 14px;border-radius:8px;margin-bottom:16px!important}.wb-settings-feedback.error{color:var(--gd-color-danger,#c44455);border-color:currentColor}
 .wb-provider-dialog{display:flex;flex-direction:column;gap:14px}.wb-provider-dialog-field{display:flex;flex-direction:column;gap:7px}.wb-provider-dialog-field :deep(.gd-view-switch){align-self:flex-start}.wb-provider-dialog-field>label{font-size:13px;line-height:20px}.wb-provider-dialog-field>small{font-size:11px;line-height:18px;color:var(--gd-color-text-gray)}.wb-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.wb-confirm-copy{margin:0;font-size:13px;line-height:21px;color:var(--gd-color-text)}

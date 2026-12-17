@@ -7,43 +7,66 @@
         <span class="sep">|</span>
         <span>{{ sizeLabel }}</span>
         <span class="sep">|</span>
-        <span v-if="isActive" class="gen-label"><i></i>生成中</span>
+        <span v-if="isActive" class="gen-label"><i></i>{{ round.status === "queued" ? "排队中" : "生成中" }}</span>
         <span v-else-if="statusLabel">{{ statusLabel }}</span>
         <span v-else>{{ resolutionLabel }}</span>
       </div>
     </div>
 
-    <div v-if="isActive" class="round-images" data-count="1">
-      <div class="tile particle-tile">
+    <div v-if="isActive" class="round-images" :data-count="placeholderCount" :data-portrait="isPortrait ? 'true' : 'false'">
+      <div
+        v-for="index in placeholderCount"
+        :key="index"
+        class="tile particle-tile"
+        :style="ratioStyle"
+      >
         <ParticleField />
       </div>
     </div>
 
-    <div v-else-if="round.images.length" class="round-images" :data-count="imageCount">
-      <div v-for="(item, index) in round.images" :key="item.id" class="tile">
-        <img
-          :src="imageSrc(index)"
-          :alt="item.prompt || '生成图片'"
-          loading="lazy"
-          @click="emit('open-image', round, index)"
-          @load="advanceLoadQueue(index, true)"
-          @error="advanceLoadQueue(index, false)"
-        />
-        <div class="tile-actions">
-          <span class="tile-size">{{ dimensionsLabel(item) }}</span>
-          <span class="tile-buttons">
-            <button type="button" class="tile-btn" aria-label="查看大图" @click="emit('open-image', round, index)">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"></path><path d="M9 21H3v-6"></path><path d="M21 3l-7 7"></path><path d="M3 21l7-7"></path></svg>
-            </button>
-            <button type="button" class="tile-btn" aria-label="下载" @click="emit('download', item)">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path><path d="M12 15V3"></path></svg>
-            </button>
-          </span>
+    <div v-else-if="displayTiles.length" class="round-images" :data-count="displayCount" :data-portrait="isPortrait ? 'true' : 'false'">
+      <template v-for="(tile, tileIndex) in displayTiles" :key="tile.kind === 'image' ? tile.item.id : `failure-${tile.batch.index}-${tile.slot}`">
+        <div
+          v-if="tile.kind === 'image'"
+          class="tile"
+          :style="imageTileStyle(tile.item)"
+        >
+          <img
+            :src="imageSrc(tile.index)"
+            :alt="tile.item.prompt || '生成图片'"
+            loading="lazy"
+            @click="emit('open-image', round, tile.index)"
+            @load="advanceLoadQueue(tile.index, true)"
+            @error="advanceLoadQueue(tile.index, false)"
+          />
+          <div class="tile-actions">
+            <span class="tile-size">{{ dimensionsLabel(tile.item) }}</span>
+            <span class="tile-buttons">
+              <button type="button" class="tile-btn" aria-label="查看大图" @click="emit('open-image', round, tile.index)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"></path><path d="M9 21H3v-6"></path><path d="M21 3l-7 7"></path><path d="M3 21l7-7"></path></svg>
+              </button>
+              <button type="button" class="tile-btn" aria-label="下载" @click="emit('download', tile.item)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5"></path><path d="M12 15V3"></path></svg>
+              </button>
+            </span>
+          </div>
         </div>
-      </div>
+        <div v-else class="tile batch-failed-tile" :style="ratioStyle" :data-batch-index="tile.batch.index">
+          <div class="batch-failed-content">
+            <svg class="batch-failed-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2z"></path>
+              <path d="M12 9v4"></path>
+              <path d="M12 17h.01"></path>
+            </svg>
+            <strong>第 {{ tile.batch.index + 1 }} 批失败</strong>
+            <span>{{ tile.batch.error || "生成失败" }}</span>
+            <small>请求 {{ tile.batch.requested }} 张</small>
+          </div>
+        </div>
+      </template>
     </div>
 
-    <div v-if="statusLabel" class="round-status-line" role="status">
+    <div v-if="statusLabel && !displayTiles.length" class="round-status-line" role="status">
       <span>{{ statusLabel }}</span>
       <span v-if="round.error" class="round-status-error">：{{ round.error }}</span>
     </div>
@@ -103,7 +126,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import ParticleField from "./ParticleField.vue";
-import type { GalleryItem, GenerationRound } from "../types";
+import type { GalleryItem, GenerationRound, RoundBatch } from "../types";
 
 const props = defineProps<{
   round: GenerationRound;
@@ -126,16 +149,82 @@ const emit = defineEmits<{
 const activeStatuses = ["queued", "running", "downloading", "saving"];
 const isActive = computed(() => activeStatuses.includes(props.round.status));
 
+const placeholderCount = computed(() =>
+  Math.max(1, Math.min(4, Number(props.round.count) || 1)),
+);
+
+const isPortrait = computed(() => {
+  const [width, height] = String(props.round.ratio || "")
+    .split(":")
+    .map((item) => Number(item) || 0);
+  if (width > 0 && height > 0) return height > width;
+  const first = props.round.images[0];
+  return Boolean(first?.width && first?.height && first.height > first.width);
+});
+
+const ratioStyle = computed(() => {
+  const [width, height] = String(props.round.ratio || "4:3")
+    .split(":")
+    .map((item) => Number(item) || 0);
+  return {
+    aspectRatio: width > 0 && height > 0 ? `${width} / ${height}` : "4 / 3",
+  };
+});
+
+function imageTileStyle(item: GalleryItem): Record<string, string> {
+  if (item.width && item.height) {
+    return { aspectRatio: `${item.width} / ${item.height}` };
+  }
+  return ratioStyle.value;
+}
+
 const statusLabels: Record<string, string> = {
+  partial: "部分完成",
   failed: "生成失败",
   cancelled: "已取消",
   interrupted: "任务中断",
 };
 const statusLabel = computed(() => statusLabels[props.round.status] || "");
 
-const imageCount = computed(() => {
-  const length = props.round.images.length;
-  return length >= 4 ? 4 : length;
+type DisplayTile =
+  | { kind: "image"; item: GalleryItem; index: number }
+  | { kind: "failure"; batch: RoundBatch; slot: number };
+
+const displayTiles = computed<DisplayTile[]>(() => {
+  const batches = props.round.batches || [];
+  if (!batches.length) {
+    return props.round.images.map((item, index) => ({
+      kind: "image" as const,
+      item,
+      index,
+    }));
+  }
+  const byId = new Map(props.round.images.map((item, index) => [item.id, { item, index }]));
+  const used = new Set<string>();
+  const tiles: DisplayTile[] = [];
+  for (const batch of batches) {
+    for (const id of batch.imageIds || []) {
+      const found = byId.get(id);
+      if (!found || used.has(id)) continue;
+      used.add(id);
+      tiles.push({ kind: "image", item: found.item, index: found.index });
+    }
+    if (["failed", "interrupted"].includes(batch.status)) {
+      for (let slot = 0; slot < Math.max(0, batch.requested); slot += 1) {
+        tiles.push({ kind: "failure", batch, slot });
+      }
+    }
+  }
+  props.round.images.forEach((item, index) => {
+    if (used.has(item.id)) return;
+    tiles.push({ kind: "image", item, index });
+  });
+  return tiles;
+});
+
+const displayCount = computed(() => {
+  if (!displayTiles.value.length) return 0;
+  return isPortrait.value ? 4 : Math.min(4, displayTiles.value.length);
 });
 
 const menuOpen = ref(false);

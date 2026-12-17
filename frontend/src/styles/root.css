@@ -150,3 +150,20 @@ html.dark .iw-root .empty-symbol {
   flex: none;
 }
 
+.iw-root .iw-confirm-copy {
+  margin: 0;
+  color: var(--gd-color-text, #242424);
+  font-size: 13px;
+  line-height: 21px;
+}
+
+.iw-root .iw-confirm-check {
+  margin-top: 12px;
+}
+
+.iw-root .iw-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+

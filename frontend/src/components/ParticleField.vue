@@ -53,10 +53,8 @@ function draw(now: number) {
   if (!ctx) return;
   ctx.clearRect(0, 0, width, height);
   const time = stopped ? 0 : (now - start) / 1000;
-  const padX = 8;
-  const padY = 6;
-  const stepX = (width - padX * 2) / (COLS - 1);
-  const stepY = (height - padY * 2) / (ROWS - 1);
+  const stepX = width / (COLS - 1);
+  const stepY = height / (ROWS - 1);
   ctx.fillStyle = color;
   for (let y = 0; y < ROWS; y += 1) {
     for (let x = 0; x < COLS; x += 1) {
@@ -67,7 +65,7 @@ function draw(now: number) {
       );
       ctx.globalAlpha = 0.13 + wave * 0.78;
       ctx.beginPath();
-      ctx.arc(padX + x * stepX, padY + y * stepY, 1.05 + wave * 0.55, 0, Math.PI * 2);
+      ctx.arc(x * stepX, y * stepY, 1.05 + wave * 0.55, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -139,10 +137,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .particle-field {
   position: absolute;
-  left: 20px;
-  top: 20px;
-  width: calc(100% - 40px);
-  height: calc(100% - 68px);
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
 }
 </style>

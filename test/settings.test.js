@@ -85,6 +85,8 @@ test("saveSettings 保存供应商与模型，公共视图不泄露 Key", async 
           { providerConfigId: "host:p1", model: "image-a" },
           { providerConfigId: "manual:m1", model: "manual-a" },
         ],
+        maxConcurrency: 3,
+        batchSize: 2,
       },
       preferences: {
         imageModelId: "manual:m1:manual-a",
@@ -116,8 +118,12 @@ test("saveSettings 保存供应商与模型，公共视图不泄露 Key", async 
     assert.equal(JSON.stringify(saved.settings).includes("sk-secret"), false);
     assert.equal(saved.preferences.imageModelId, "manual:m1:manual-a");
     assert.equal(saved.preferences.lastProviderConfigId, "manual:m1");
+    assert.equal(raw.maxConcurrency, 3);
+    assert.equal(raw.batchSize, 2);
+    assert.equal(saved.config.maxConcurrency, 3);
+    assert.equal(saved.settings.batchSize, 2);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -147,7 +153,7 @@ test("同一宿主供应商可以保存多次，只要求配置 id 唯一", asyn
     );
     assert.equal(saved.config.imageProviders.length, 2);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -207,7 +213,7 @@ test("已有手动供应商 Key 留空保持，新 Key 覆盖，clearApiKey 清�
     });
     assert.equal(raw.imageProviders[0].apiKey, undefined);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -253,7 +259,7 @@ test("删除供应商同时删除其模型并回退偏好", async () => {
     assert.equal(saved.preferences.lastProviderConfigId, "host:p1");
     assert.equal(raw.imageProviders.length, 1);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -287,6 +293,6 @@ test("公共供应商状态区分宿主凭据与手动 Key", async () => {
     );
     assert.equal(JSON.stringify(settings).includes("sk-m1"), false);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });

@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
-const { generate, requestGeneration, requestEdit, listModels, ImageGenError } = require("../lib/providers/openai-images");
+const { capabilities, generate, requestGeneration, requestEdit, listModels, ImageGenError } = require("../lib/providers/openai-images");
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=",
@@ -29,11 +29,19 @@ function readBody(req) {
   });
 }
 
+test("比例尺寸使用精确宽高比", () => {
+  const { sizes } = capabilities();
+  for (const [ratio, [width, height]] of Object.entries(sizes)) {
+    const [rw, rh] = ratio.split(":").map(Number);
+    assert.ok(Math.abs(width / height - rw / rh) < 0.001, `${ratio} is not exact`);
+  }
+});
+
 test("文生图：解析 b64_json 并下载为 Buffer", async () => {
-  let captured = null;
+  const captured = [];
   const { server, baseUrl } = await startServer(async (req, res) => {
     if (req.url === "/v1/images/generations") {
-      captured = JSON.parse((await readBody(req)).toString("utf8"));
+      captured.push(JSON.parse((await readBody(req)).toString("utf8")));
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ data: [{ b64_json: PNG_B64, revised_prompt: "revised" }] }));
       return;
@@ -59,11 +67,45 @@ test("文生图：解析 b64_json 并下载为 Buffer", async () => {
   assert.equal(result.images[0].mediaType, "image/png");
   assert.equal(result.transport, "generations");
   assert.equal(result.revisedPrompt, "revised");
-  assert.equal(captured.prompt, "cat");
-  assert.equal(captured.n, 2);
-  assert.equal(captured.quality, "high");
-  assert.equal(captured.output_format, "webp");
-  assert.equal(captured.output_compression, 80);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].prompt, "cat");
+  assert.equal(captured[0].n, 2);
+  assert.equal(captured[0].quality, "high");
+  assert.equal(captured[0].output_format, "webp");
+  assert.equal(captured[0].output_compression, 80);
+  server.close();
+});
+
+test("部分图片下载失败时保留成功图片", async () => {
+  const { server, baseUrl } = await startServer(async (req, res) => {
+    if (req.url === "/v1/images/generations") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          data: [
+            { url: `${baseUrl}/missing.png` },
+            { b64_json: PNG_B64 },
+          ],
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const result = await generate({
+    baseUrl,
+    apiKey: "sk-test",
+    model: "m",
+    prompt: "cat",
+    size: "1024x1024",
+    count: 2,
+    mode: "text",
+    timeoutMs: 5000,
+  });
+  assert.equal(result.images.length, 1);
+  assert.equal(result.warnings.length, 1);
   server.close();
 });
 
@@ -253,6 +295,31 @@ test("provider 模式通过宿主 request 代理，不接触 apiKey", async () =
   assert.equal(calls[0].contentType, "application/json");
   assert.equal(Buffer.isBuffer(calls[0].body), true);
   assert.equal(JSON.parse(calls[0].body.toString("utf8")).prompt, "cat");
+});
+
+test("数量只发一次上游请求，返回不足不补发", async () => {
+  const bodies = [];
+  const result = await generate({
+    request: async (request) => {
+      bodies.push(JSON.parse(request.body.toString("utf8")));
+      return {
+        statusCode: 200,
+        headers: { "content-type": "application/json" },
+        body: Buffer.from(JSON.stringify({ data: [{ b64_json: PNG_B64 }] })),
+      };
+    },
+    model: "m",
+    prompt: "cat",
+    size: "1024x1024",
+    count: 3,
+    mode: "text",
+    timeoutMs: 5000,
+  });
+
+  assert.equal(result.images.length, 1);
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].n, 3);
+  assert.equal(bodies[0].size, "1024x1024");
 });
 
 test("provider 模式 listModels 通过宿主 request 代理", async () => {

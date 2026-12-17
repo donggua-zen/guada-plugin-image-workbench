@@ -182,7 +182,28 @@ test("RoundStore 持久化、limit/total、findByJobId 与裁剪", async () => {
     await reloaded.init();
     assert.deepEqual(reloaded.list({ limit: 10 }).rounds.map((r) => r.prompt), ["p2", "p3", "p4"]);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("RoundStore subscribeAll 推送所有轮次更新", async () => {
+  const dataDir = tempDir();
+  try {
+    const store = new RoundStore(dataDir);
+    await store.init();
+    const seen = [];
+    const unsubscribe = store.subscribeAll((round) => seen.push(round));
+    const created = store.create({ prompt: "全局事件", status: "queued" });
+    store.update(created.id, { status: "running", message: "生成中" });
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].id, created.id);
+    assert.equal(seen[1].status, "running");
+    unsubscribe();
+    store.update(created.id, { status: "completed" });
+    assert.equal(seen.length, 2);
+    await store.persist();
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -203,12 +224,13 @@ test("RoundStore 重启把未完成轮次标记为 interrupted", async () => {
     assert.match(rounds[1].error, /宿主重启/);
     assert.ok(rounds[1].finishedAt);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
 test("startGeneration 创建轮次并在保存图片后写入 imageIds", async () => {
   const { plugin, dataDir, jobs } = makePlugin({
+    rawConfig: { batchSize: 2 },
     generate: async () => ({
       images: [{ buffer: Buffer.from("a") }, { buffer: Buffer.from("b") }],
       revisedPrompt: "ok",
@@ -226,6 +248,9 @@ test("startGeneration 创建轮次并在保存图片后写入 imageIds", async (
     assert.equal(started.round.status, "queued");
     assert.equal(started.job.params.roundId, started.roundId);
     assert.equal(started.round.jobId, "job-1");
+    assert.equal(started.round.batchSize, 2);
+    assert.equal(started.round.batches.length, 1);
+    assert.equal(started.round.batches[0].requested, 2);
 
     const result = await jobs[0].run({ id: "job-1" }, new AbortController().signal, () => {});
     assert.equal(result.images.length, 2);
@@ -243,7 +268,7 @@ test("startGeneration 创建轮次并在保存图片后写入 imageIds", async (
     assert.deepEqual(round.imageIds, ["image-1", "image-2"]);
     assert.deepEqual(round.images.map((item) => item.id), ["image-1", "image-2"]);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -293,7 +318,7 @@ test("多参考图：按模型上限写入轮次", async () => {
       /最多支持 2 张参考图/,
     );
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -311,7 +336,7 @@ test("Agent 生图跳过轮次，只保存图库图片", async () => {
     assert.equal(plugin.store.list().total, 1);
     assert.equal(plugin.rounds.list({ limit: 20 }).total, 0);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -330,7 +355,27 @@ test("删除轮次只移除轮次记录，不删除图库图片", async () => {
     assert.equal(plugin.rounds.get(round.id), null);
     assert.ok(plugin.store.get(image.id));
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("删除轮次时可以选择同时删除本轮图片", async () => {
+  const { plugin, dataDir } = makePlugin();
+  await plugin.ensureReady();
+  try {
+    const image = await plugin.store.saveGenerated(Buffer.from("a"), { prompt: "delete" });
+    const round = plugin.rounds.create({
+      prompt: "to-delete-with-images",
+      status: "completed",
+      imageIds: [image.id],
+    });
+    const result = await plugin.deleteRound({ id: round.id, deleteImages: true });
+    assert.equal(result.success, true);
+    assert.deepEqual(result.deletedImageIds, [image.id]);
+    assert.equal(plugin.rounds.get(round.id), null);
+    assert.equal(plugin.store.get(image.id), null);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -351,7 +396,7 @@ test("生成失败时轮次记录 failed 与错误信息", async () => {
     assert.equal(round.error, "上游挂了");
     assert.ok(round.finishedAt);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -359,12 +404,14 @@ test("取消排队中的任务会把轮次标记为 cancelled", async () => {
   const { plugin, dataDir } = makePlugin();
   try {
     const started = await plugin.startGeneration({ prompt: "一只猫" });
-    await plugin.cancelJob({ jobId: "job-1" });
+    await plugin.cancelJob({ roundId: started.roundId });
     const round = plugin.rounds.get(started.roundId);
     assert.equal(round.status, "cancelled");
     assert.ok(round.finishedAt);
+    assert.equal(round.batches[0].status, "cancelled");
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    await plugin.rounds.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 });
 
@@ -386,7 +433,7 @@ test("生成被中止时轮次记录 cancelled", async () => {
     assert.equal(round.status, "cancelled");
     assert.equal(round.error, null);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -411,7 +458,7 @@ test("list_rounds 只返回最近 limit 轮、升序、过滤已删除图片", a
     assert.equal(afterDelete.rounds[19].images.length, 0);
     assert.deepEqual(afterDelete.rounds[19].imageIds, ["image-1"]);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -442,6 +489,165 @@ test("无效输入不会创建轮次；图生图轮次保存参考图 id", async
     });
     assert.equal(jobs.length, 1);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("上游临时 503 会重试一次后成功", async () => {
+  let calls = 0;
+  const { plugin, dataDir, jobs } = makePlugin({
+    generate: async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error(
+          "生图失败（HTTP 503）：No available image provider for model test-model",
+        );
+      }
+      return {
+        images: [{ buffer: Buffer.from("a") }],
+        transport: "test",
+      };
+    },
+  });
+  try {
+    const started = await plugin.startGeneration({
+      prompt: "重试",
+      imageModelId: "host:p1:image-a",
+      ratio: "1:1",
+      count: 1,
+    });
+    await jobs[0].run({ id: jobs[0].id }, new AbortController().signal, () => {});
+    assert.equal(calls, 2);
+    const round = plugin.publicRound(plugin.rounds.get(started.roundId));
+    assert.equal(round.status, "completed");
+    assert.equal(round.images.length, 1);
+  } finally {
+    await plugin.rounds.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("按每批 n 拆分成多个独立批次任务", async () => {
+  const { plugin, dataDir, jobs } = makePlugin({
+    rawConfig: { batchSize: 1 },
+  });
+  try {
+    const started = await plugin.startGeneration({
+      prompt: "四张图",
+      imageModelId: "host:p1:image-a",
+      ratio: "1:1",
+      count: 4,
+    });
+    assert.equal(started.jobIds.length, 4);
+    assert.equal(jobs.length, 4);
+    assert.deepEqual(
+      started.round.batches.map((batch) => batch.requested),
+      [1, 1, 1, 1],
+    );
+    assert.deepEqual(
+      started.round.batches.map((batch) => batch.status),
+      ["queued", "queued", "queued", "queued"],
+    );
+    assert.deepEqual(
+      started.round.batches.map((batch) => batch.jobId),
+      ["job-1", "job-2", "job-3", "job-4"],
+    );
+  } finally {
+    await plugin.rounds.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+});
+
+test("一个批次失败不影响其他批次，实际返回数量不按 n 假设", async () => {
+  let calls = 0;
+  const { plugin, dataDir, jobs } = makePlugin({
+    rawConfig: { batchSize: 2 },
+    generate: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("上游批次失败");
+      return {
+        images: [
+          { buffer: Buffer.from("a") },
+          { buffer: Buffer.from("b") },
+          { buffer: Buffer.from("c") },
+        ],
+        revisedPrompt: "ok",
+        transport: "test",
+      };
+    },
+  });
+  try {
+    const started = await plugin.startGeneration({
+      prompt: "两张一批",
+      imageModelId: "host:p1:image-a",
+      ratio: "1:1",
+      count: 4,
+    });
+    assert.equal(started.jobIds.length, 2);
+    assert.deepEqual(
+      started.round.batches.map((batch) => batch.requested),
+      [2, 2],
+    );
+
+    await assert.rejects(
+      () => jobs[0].run({ id: jobs[0].id }, new AbortController().signal, () => {}),
+      /上游批次失败/,
+    );
+    const second = await jobs[1].run(
+      { id: jobs[1].id },
+      new AbortController().signal,
+      () => {},
+    );
+    assert.equal(second.images.length, 3);
+
+    const round = plugin.publicRound(plugin.rounds.get(started.roundId));
+    assert.equal(round.status, "partial");
+    assert.equal(round.batches[0].status, "failed");
+    assert.equal(round.batches[0].requested, 2);
+    assert.match(round.batches[0].error, /上游批次失败/);
+    assert.equal(round.batches[1].status, "completed");
+    assert.equal(round.batches[1].requested, 2);
+    assert.equal(round.batches[1].actualCount, 3);
+    assert.equal(round.images.length, 3);
+    assert.equal(round.imageIds.length, 3);
+    assert.match(round.error, /上游批次失败/);
+  } finally {
+    await plugin.rounds.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+});
+
+test("每批实际返回多于 n 时全部保存", async () => {
+  const { plugin, dataDir, jobs } = makePlugin({
+    rawConfig: { batchSize: 2 },
+    generate: async () => ({
+      images: [
+        { buffer: Buffer.from("a") },
+        { buffer: Buffer.from("b") },
+        { buffer: Buffer.from("c") },
+      ],
+      revisedPrompt: "ok",
+      transport: "test",
+    }),
+  });
+  try {
+    const started = await plugin.startGeneration({
+      prompt: "每批三张",
+      imageModelId: "host:p1:image-a",
+      ratio: "1:1",
+      count: 4,
+    });
+    await jobs[0].run({ id: jobs[0].id }, new AbortController().signal, () => {});
+    await jobs[1].run({ id: jobs[1].id }, new AbortController().signal, () => {});
+    const round = plugin.publicRound(plugin.rounds.get(started.roundId));
+    assert.equal(round.status, "completed");
+    assert.equal(round.batches.length, 2);
+    assert.equal(round.batches[0].actualCount, 3);
+    assert.equal(round.batches[1].actualCount, 3);
+    assert.equal(round.images.length, 6);
+    assert.equal(round.imageIds.length, 6);
+  } finally {
+    await plugin.rounds.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 });

@@ -11,6 +11,7 @@ const { AgentRunner } = require("./lib/agent-runner");
 const { ImageGenError, capabilities, generate, listModels, testConnection } = require("./lib/providers/openai-images");
 const { getUpload } = require("./lib/uploads");
 const { registerRoutes } = require("./lib/routes");
+const { createBatchPlan } = require("./lib/batches");
 const {
   clampInt,
   normalizeBaseUrl,
@@ -19,6 +20,11 @@ const {
   normalizeImageModels,
   readConfig,
   DEFAULT_CHAT_TOOL_PROMPT,
+  MIN_MAX_CONCURRENCY,
+  MAX_MAX_CONCURRENCY,
+  DEFAULT_BATCH_SIZE,
+  MIN_BATCH_SIZE,
+  MAX_BATCH_SIZE,
   publicProviders,
   publicConfig,
 } = require("./lib/config");
@@ -36,6 +42,7 @@ const NAV_ICON_SVG =
 
 const DEFAULT_PREFERENCES = {
   ratio: "4:3",
+  resolution: "1K",
   count: 1,
   quality: "auto",
   background: "auto",
@@ -64,6 +71,22 @@ function clampNumber(value, fallback, min, max) {
 function pickString(value, allowed, fallback) {
   const text = String(value || "").trim();
   return allowed.includes(text) ? text : fallback;
+}
+
+/** 只对明确的上游临时故障重试一次；鉴权、参数、取消等错误不重试。 */
+function isTransientProviderError(error) {
+  const message = String(error?.message || "");
+  return (
+    /HTTP\s+(?:429|5\d\d)\b/i.test(message) ||
+    /temporarily unavailable/i.test(message) ||
+    /no available image provider/i.test(message)
+  );
+}
+
+function abortError() {
+  const error = new Error("已取消");
+  error.name = "AbortError";
+  return error;
 }
 
 /**
@@ -250,13 +273,14 @@ class ImageWorkbenchPlugin {
       moderation: prefs.moderation,
       imageModelId: model.id,
     });
-    const snapshot = await this.waitForChatJob(started.jobId, signal);
+    const snapshot = await this.waitForGeneration(started, signal);
     const images = Array.isArray(snapshot?.result?.images) ? snapshot.result.images : [];
     if (!images.length) throw new Error("生图任务没有返回图片");
     return {
       success: true,
       roundId: started.roundId,
       jobId: started.jobId,
+      jobIds: started.jobIds || [],
       model: model.model,
       prompt,
       images: images.map((item) => ({
@@ -368,6 +392,7 @@ class ImageWorkbenchPlugin {
     const workDir = this.resolveWorkDir(cfg.storageDir);
     await fs.promises.mkdir(workDir, { recursive: true });
     await this.openStorage(workDir);
+    this.jobs?.setConcurrency?.(cfg.maxConcurrency);
     const loaded = await this.loadPreferences();
     const next = this.reconcilePreferences(loaded, cfg);
     this.preferences = next;
@@ -409,6 +434,8 @@ class ImageWorkbenchPlugin {
       startGeneration: (args) => this.startGeneration(args),
       waitForJob: (jobId, signal, onProgress) =>
         this.waitForAgentJob(jobId, signal, onProgress),
+      waitForGeneration: (started, signal, onProgress) =>
+        this.waitForGeneration(started, signal, onProgress),
       getPreferences: () => this.getPreferencesSync(),
       getCapabilities: () => this.provider.capabilities(),
       publicImageUrl: (id) =>
@@ -443,6 +470,8 @@ class ImageWorkbenchPlugin {
     this.rounds = rounds;
     this.agentStore = agentStore;
     this.agentRunner = this.createAgentRunner();
+    const cfg = await this.readConfig();
+    this.jobs?.setConcurrency?.(cfg.maxConcurrency);
   }
 
   get provider() {
@@ -565,6 +594,8 @@ class ImageWorkbenchPlugin {
       chatToolPrompt: cfg.chatToolPrompt,
       timeoutSec: cfg.timeoutSec,
       i2iTransport: cfg.i2iTransport,
+      maxConcurrency: cfg.maxConcurrency,
+      batchSize: cfg.batchSize,
     };
   }
 
@@ -692,6 +723,19 @@ class ImageWorkbenchPlugin {
       ["auto", "edits", "generations-image"].includes(source.i2iTransport)
         ? source.i2iTransport
         : before.i2iTransport;
+    const maxConcurrency =
+      source.maxConcurrency !== undefined
+        ? clampInt(
+            source.maxConcurrency,
+            before.maxConcurrency,
+            MIN_MAX_CONCURRENCY,
+            MAX_MAX_CONCURRENCY,
+          )
+        : before.maxConcurrency;
+    const batchSize =
+      source.batchSize !== undefined
+        ? clampInt(source.batchSize, before.batchSize, MIN_BATCH_SIZE, MAX_BATCH_SIZE)
+        : before.batchSize;
     const chatToolEnabled =
       source.chatToolEnabled !== undefined
         ? source.chatToolEnabled === true
@@ -739,6 +783,8 @@ class ImageWorkbenchPlugin {
       chatToolPrompt,
       timeoutSec,
       i2iTransport,
+      maxConcurrency,
+      batchSize,
     };
     for (const [key, value] of Object.entries(values)) {
       await this.ctx.storage.setValue(key, value);
@@ -761,6 +807,7 @@ class ImageWorkbenchPlugin {
     );
     if (storageChanged) await this.switchStorage(nextWorkDir);
     await this.syncChatToolRegistration();
+    this.jobs?.setConcurrency?.(maxConcurrency);
 
     const state = await this.publicState(cfg);
     return {
@@ -845,8 +892,26 @@ class ImageWorkbenchPlugin {
     if (["queued", "running", "downloading", "saving"].includes(round.status)) {
       throw new Error("生成中的轮次不能删除");
     }
+    const deleteImages = args.deleteImages === true;
+    const imageIds = Array.isArray(round.imageIds) ? [...new Set(round.imageIds)] : [];
     await this.rounds.remove(round.id);
-    return { success: true, id: round.id };
+    const deletedImageIds = [];
+    if (deleteImages) {
+      for (const imageId of imageIds) {
+        try {
+          const removed = await this.store.remove(imageId);
+          if (removed !== false) deletedImageIds.push(imageId);
+        } catch {
+          // 图片可能已被手动删除；不阻断轮次删除
+        }
+      }
+    }
+    return {
+      success: true,
+      id: round.id,
+      deleteImages,
+      deletedImageIds,
+    };
   }
 
   publicAgentMessage(message) {
@@ -899,16 +964,51 @@ class ImageWorkbenchPlugin {
 
   async cancelJob(args = {}) {
     await this.ensureReady();
-    const job = this.jobs.cancel(args.jobId, "用户取消");
-    const round = this.rounds.findByJobId(args.jobId);
-    if (round && ["queued", "running", "downloading", "saving"].includes(round.status)) {
+    const roundId = String(args.roundId || "").trim();
+    const round = roundId
+      ? this.rounds.get(roundId)
+      : args.jobId
+        ? this.rounds.findByJobId(args.jobId)
+        : null;
+    if (round) {
+      const jobIds = (round.batches || [])
+        .map((batch) => batch.jobId)
+        .filter(Boolean);
+      if (args.jobId && !jobIds.includes(String(args.jobId))) {
+        jobIds.push(String(args.jobId));
+      }
+      for (const jobId of jobIds) {
+        try {
+          this.jobs.cancel(jobId, "用户取消");
+        } catch {
+          /* 任务可能已经结束 */
+        }
+      }
+      const now = Date.now();
       this.rounds.update(round.id, {
         status: "cancelled",
         message: "已取消",
-        finishedAt: Date.now(),
+        error: null,
+        finishedAt: now,
+        batches: (round.batches || []).map((batch) =>
+          ["queued", "running"].includes(batch.status)
+            ? {
+                ...batch,
+                status: "cancelled",
+                error: null,
+                finishedAt: now,
+              }
+            : batch,
+        ),
       });
+      return {
+        success: true,
+        roundId: round.id,
+        round: this.publicRound(this.rounds.get(round.id)),
+        jobId: jobIds[0] || "",
+      };
     }
-    return job;
+    return this.jobs.cancel(args.jobId, "用户取消");
   }
 
   async startGeneration(args = {}) {
@@ -944,6 +1044,12 @@ class ImageWorkbenchPlugin {
     if (!SIZE_PATTERN.test(size)) throw new Error(`尺寸格式不对：${size}`);
 
     const count = clampInt(args.count, prefs.count, 1, MAX_COUNT);
+    const effectiveBatchSize = Math.min(
+      MAX_BATCH_SIZE,
+      Math.max(1, Number(cfg.batchSize) || DEFAULT_BATCH_SIZE),
+      Math.max(1, Number(caps.maxCount) || MAX_COUNT),
+    );
+    const plannedBatches = createBatchPlan(count, effectiveBatchSize);
     const quality = pickString(args.quality, caps.params.quality, prefs.quality);
     const background = pickString(args.background, caps.params.background, prefs.background);
     const outputFormat = pickString(args.outputFormat, caps.params.outputFormat, prefs.outputFormat);
@@ -989,6 +1095,8 @@ class ImageWorkbenchPlugin {
           ratio,
           size,
           count,
+          batchSize: effectiveBatchSize,
+          batches: plannedBatches,
           quality,
           background,
           outputFormat,
@@ -1013,147 +1121,82 @@ class ImageWorkbenchPlugin {
           message: "排队中",
         });
     const roundId = round?.id || "";
+    const batchTotal = plannedBatches.length;
+    const jobIds = [];
+    const jobSnapshots = [];
+    const common = {
+      prompt,
+      negativePrompt: sendNegative ? negativePrompt : "",
+      mode,
+      model,
+      providerConfigId: imageModel.providerConfigId,
+      transport,
+      size,
+      ratio,
+      quality,
+      background,
+      outputFormat,
+      compression,
+      moderation,
+      seed,
+      sendSeed,
+      sendNegative,
+      references,
+      parentId,
+      timeoutMs,
+      i2iTransport: cfg.i2iTransport,
+    };
 
-    let job;
     try {
-      job = this.jobs.create({
-        type: "generate",
-        label: mode === "image" ? "图生图" : "文生图",
-        total: count,
-        params: {
-          mode,
-          model,
-          size,
-          count,
-          ratio,
-          quality,
-          background,
-          outputFormat,
-          moderation,
-          roundId,
-        },
-        run: async (jobInfo, signal, progress) => {
-          if (roundId) {
-            this.rounds.update(roundId, {
-              jobId: jobInfo.id,
-              status: "running",
-              message: "正在请求生图服务",
-              error: null,
-              startedAt: Date.now(),
-            });
-          }
-          try {
-            const result = await this.provider.generate(
+      for (let batchIndex = 0; batchIndex < plannedBatches.length; batchIndex += 1) {
+        const requested = plannedBatches[batchIndex].requested;
+        const batch = this.jobs.create({
+          type: "generate",
+          label: mode === "image" ? "图生图" : "文生图",
+          total: requested,
+          params: {
+            mode,
+            model,
+            size,
+            count,
+            batchSize: effectiveBatchSize,
+            batchIndex,
+            batchTotal,
+            ratio,
+            quality,
+            background,
+            outputFormat,
+            moderation,
+            roundId,
+          },
+          run: (jobInfo, signal, progress) =>
+            this.runGenerationBatch(
               {
-                baseUrl: transport.baseUrl,
-                apiKey: transport.apiKey,
-                headers: transport.headers,
-                request: transport.request,
-                model,
-                prompt,
-                negativePrompt,
-                size,
-                count,
-                quality,
-                background,
-                outputFormat,
-                compression,
-                moderation,
-                seed,
-                sendSeed,
-                sendNegative,
-                mode,
-                i2iTransport: cfg.i2iTransport,
-                referenceBuffers: references.map((item) => item.buffer),
-                referenceDataUrls: references.map((item) => item.dataUrl),
-                referenceMediaTypes: references.map((item) => item.mediaType),
-                referenceBuffer: references[0]?.buffer,
-                referenceDataUrl: references[0]?.dataUrl,
-                referenceMediaType: references[0]?.mediaType,
-                timeoutMs,
-                signal,
+                ...common,
+                roundId,
+                batchIndex,
+                batchTotal,
+                requested,
               },
-              {
-                onProgress: (patch) => progress(patch),
-              },
-            );
-
-            const images = [];
-            for (let index = 0; index < result.images.length; index += 1) {
-              if (signal.aborted) throw new Error("已取消");
-              progress({
-                stage: "saving",
-                index: index + 1,
-                total: result.images.length,
-                message: `正在保存第 ${index + 1}/${result.images.length} 张`,
-              });
-              const image = result.images[index];
-              const meta = await this.store.saveGenerated(image.buffer, {
-                prompt,
-                negativePrompt: sendNegative ? negativePrompt : "",
-                model,
-                provider: imageModel.providerConfigId,
-                mode,
-                size,
-                ratio,
-                seed,
-                quality,
-                background,
-                outputFormat,
-                parentId,
-                revisedPrompt: result.revisedPrompt,
-              });
-              images.push(meta);
-              if (roundId) {
-                const current = this.rounds.get(roundId);
-                this.rounds.update(roundId, {
-                  status: "saving",
-                  message: `已保存第 ${index + 1}/${result.images.length} 张`,
-                  imageIds: [...(current?.imageIds || []), meta.id],
-                });
-              }
-            }
-
-            if (roundId) {
-              this.rounds.update(roundId, {
-                status: "completed",
-                message: "生成完成",
-                error: null,
-                finishedAt: Date.now(),
-                imageIds: images.map((item) => item.id),
-                revisedPrompt: result.revisedPrompt || null,
-              });
-            }
-
-            return {
-              images,
-              revisedPrompt: result.revisedPrompt || null,
-              transport: result.transport,
-              taskId: result.taskId || null,
-            };
-          } catch (error) {
-            const aborted =
-              signal.aborted ||
-              error?.name === "AbortError" ||
-              /cancel|abort/i.test(String(error?.message || ""));
-            const message = aborted
-              ? "已取消"
-              : error?.message
-                ? String(error.message)
-                : String(error);
-            if (roundId) {
-              this.rounds.update(roundId, {
-                status: aborted ? "cancelled" : "failed",
-                message,
-                error: aborted ? null : message,
-                finishedAt: Date.now(),
-              });
-            }
-            throw error;
-          }
-        },
-      });
+              jobInfo,
+              signal,
+              progress,
+            ),
+        });
+        jobIds.push(batch.id);
+        jobSnapshots.push(batch);
+        if (roundId) {
+          this.rounds.updateBatch(roundId, batchIndex, { jobId: batch.id });
+        }
+      }
     } catch (error) {
+      for (const jobId of jobIds) {
+        try {
+          this.jobs.cancel(jobId, "批次创建失败");
+        } catch {
+          /* ignore */
+        }
+      }
       const message = error?.message ? String(error.message) : String(error);
       if (roundId) {
         this.rounds.update(roundId, {
@@ -1161,18 +1204,415 @@ class ImageWorkbenchPlugin {
           message,
           error: message,
           finishedAt: Date.now(),
+          batches: (this.rounds.get(roundId)?.batches || []).map((batch) =>
+            ["queued", "running"].includes(batch.status)
+              ? { ...batch, status: "failed", error: message, finishedAt: Date.now() }
+              : batch,
+          ),
         });
       }
       throw error;
     }
-    if (roundId) this.rounds.update(roundId, { jobId: job.id });
 
+    if (roundId) {
+      this.rounds.update(roundId, { jobId: jobIds[0] || "" });
+    }
     return {
-      jobId: job.id,
-      job,
+      jobId: jobIds[0] || "",
+      job: jobSnapshots[0] || null,
+      jobIds,
+      jobs: jobSnapshots,
       roundId: roundId || null,
       round: roundId ? this.publicRound(this.rounds.get(roundId)) : null,
     };
+  }
+
+  /**
+   * 执行单个批次：一次 provider.generate、逐张保存、独立失败。
+   * 同一轮的多个批次由 JobManager 按全局并发/FIFO 调度。
+   */
+  async runGenerationBatch(context, jobInfo, signal, progress) {
+    const {
+      roundId,
+      batchIndex,
+      batchTotal,
+      requested,
+      prompt,
+      negativePrompt,
+      mode,
+      model,
+      providerConfigId,
+      transport,
+      size,
+      ratio,
+      quality,
+      background,
+      outputFormat,
+      compression,
+      moderation,
+      seed,
+      sendSeed,
+      sendNegative,
+      references,
+      parentId,
+      timeoutMs,
+      i2iTransport,
+    } = context;
+    const batchLabel = `第 ${batchIndex + 1}/${batchTotal} 批`;
+    const startedAt = Date.now();
+    const roundBefore = roundId ? this.rounds.get(roundId) : null;
+    if (roundId && roundBefore?.status === "cancelled") {
+      const error = new Error("已取消");
+      error.name = "AbortError";
+      throw error;
+    }
+    if (signal?.aborted) {
+      const error = new Error("已取消");
+      error.name = "AbortError";
+      if (roundId) {
+        this.rounds.updateBatch(roundId, batchIndex, {
+          status: "cancelled",
+          finishedAt: Date.now(),
+        });
+        this.maybeFinalizeRound(roundId);
+      }
+      throw error;
+    }
+
+    let savedImages = [];
+    let warnings = [];
+    try {
+      if (roundId) {
+        this.rounds.updateBatch(roundId, batchIndex, {
+          status: "running",
+          startedAt,
+          error: null,
+        });
+        const current = this.rounds.get(roundId);
+        if (current) {
+          const running = current.batches.filter((batch) => batch.status === "running").length;
+          const queued = current.batches.filter((batch) => batch.status === "queued").length;
+          this.rounds.update(roundId, {
+            status: "running",
+            message: `${running} 批生成中${queued ? `，${queued} 批排队` : ""}`,
+            error: null,
+            startedAt: current.startedAt || startedAt,
+          });
+        }
+      }
+
+      progress({
+        stage: "requesting",
+        message: `${batchLabel} 正在请求生图服务`,
+      });
+      const requestPayload = {
+        baseUrl: transport.baseUrl,
+        apiKey: transport.apiKey,
+        headers: transport.headers,
+        request: transport.request,
+        model,
+        prompt,
+        negativePrompt,
+        size,
+        count: requested,
+        quality,
+        background,
+        outputFormat,
+        compression,
+        moderation,
+        seed,
+        sendSeed,
+        sendNegative,
+        mode,
+        i2iTransport,
+        referenceBuffers: references.map((item) => item.buffer),
+        referenceDataUrls: references.map((item) => item.dataUrl),
+        referenceMediaTypes: references.map((item) => item.mediaType),
+        referenceBuffer: references[0]?.buffer,
+        referenceDataUrl: references[0]?.dataUrl,
+        referenceMediaType: references[0]?.mediaType,
+        timeoutMs,
+        signal,
+      };
+      let result = null;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          result = await this.provider.generate(requestPayload, {
+            onProgress: (patch) =>
+              progress({
+                ...patch,
+                message: patch?.message
+                  ? `${batchLabel} ${patch.message}`
+                  : `${batchLabel} 正在请求生图服务`,
+              }),
+          });
+          break;
+        } catch (error) {
+          if (
+            signal?.aborted ||
+            attempt >= 2 ||
+            !isTransientProviderError(error)
+          ) {
+            throw error;
+          }
+          progress({
+            stage: "requesting",
+            message: `${batchLabel} 遇到上游临时错误，正在重试`,
+          });
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 700 + batchIndex * 250);
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          if (signal?.aborted) throw abortError();
+        }
+      }
+
+      warnings = Array.isArray(result.warnings)
+        ? result.warnings
+            .map((warning) => ({
+              index: Number.isFinite(Number(warning?.index)) ? Number(warning.index) : null,
+              message: String(warning?.message || warning || "").trim(),
+            }))
+            .filter((warning) => warning.message)
+        : [];
+
+      for (let index = 0; index < result.images.length; index += 1) {
+        if (signal?.aborted) {
+          const error = new Error("已取消");
+          error.name = "AbortError";
+          throw error;
+        }
+        progress({
+          stage: "saving",
+          message: `${batchLabel} 正在保存第 ${index + 1}/${result.images.length} 张`,
+        });
+        const image = result.images[index];
+        try {
+          const meta = await this.store.saveGenerated(image.buffer, {
+            prompt,
+            negativePrompt,
+            model,
+            provider: providerConfigId,
+            mode,
+            size,
+            ratio,
+            seed,
+            quality,
+            background,
+            outputFormat,
+            parentId,
+            revisedPrompt: result.revisedPrompt,
+          });
+          savedImages.push(meta);
+        } catch (error) {
+          warnings.push({
+            index,
+            message: `保存失败：${error?.message ? String(error.message) : String(error)}`,
+          });
+        }
+      }
+
+      if (!savedImages.length) {
+        throw new Error(warnings[0]?.message || "该批次未返回可保存的图片");
+      }
+
+      if (roundId) {
+        this.rounds.updateBatch(roundId, batchIndex, {
+          status: "completed",
+          imageIds: savedImages.map((item) => item.id),
+          actualCount: savedImages.length,
+          warnings,
+          error: null,
+          finishedAt: Date.now(),
+        });
+        if (result.revisedPrompt) {
+          this.rounds.update(roundId, {
+            revisedPrompt: result.revisedPrompt || null,
+          });
+        }
+        this.maybeFinalizeRound(roundId);
+      }
+
+      return {
+        images: savedImages,
+        warnings,
+        revisedPrompt: result.revisedPrompt || null,
+        transport: result.transport,
+        taskId: result.taskId || null,
+        batchIndex,
+        requested,
+        actualCount: savedImages.length,
+      };
+    } catch (error) {
+      const aborted = signal?.aborted || error?.name === "AbortError";
+      const message = aborted
+        ? "已取消"
+        : error?.message
+          ? String(error.message)
+          : String(error);
+      if (roundId) {
+        this.rounds.updateBatch(roundId, batchIndex, {
+          status: aborted ? "cancelled" : "failed",
+          imageIds: savedImages.map((item) => item.id),
+          actualCount: savedImages.length,
+          warnings,
+          error: aborted ? null : message,
+          finishedAt: Date.now(),
+        });
+        this.maybeFinalizeRound(roundId);
+      }
+      throw error;
+    }
+  }
+
+  maybeFinalizeRound(roundId) {
+    const round = this.rounds.get(roundId);
+    if (!round || !round.batches.length) return;
+    if (round.batches.some((batch) => ["queued", "running"].includes(batch.status))) {
+      return;
+    }
+    const failed = round.batches.filter((batch) =>
+      ["failed", "interrupted"].includes(batch.status),
+    );
+    const imagesCount = round.imageIds.length;
+    let status = "completed";
+    if (round.status === "cancelled") {
+      status = "cancelled";
+    } else if (!imagesCount && failed.length) {
+      status = "failed";
+    } else if (!imagesCount) {
+      status = "cancelled";
+    } else if (failed.length) {
+      status = "partial";
+    }
+    const error = failed.length
+      ? failed.length === 1
+        ? failed[0].error || "未知错误"
+        : failed
+            .map(
+              (batch) =>
+                `第 ${batch.index + 1} 批失败：${batch.error || "未知错误"}`,
+            )
+            .join("；")
+      : null;
+    const message =
+      status === "cancelled"
+        ? "已取消"
+        : status === "failed"
+          ? "生成失败"
+          : status === "partial"
+            ? `部分完成：成功 ${imagesCount} 张，失败 ${failed.length} 批`
+            : `生成完成：${imagesCount} 张`;
+    this.rounds.update(roundId, {
+      status,
+      message,
+      error,
+      finishedAt: Date.now(),
+    });
+  }
+
+  waitForGeneration(started, signal, onProgress) {
+    const ids =
+      Array.isArray(started?.jobIds) && started.jobIds.length
+        ? started.jobIds
+        : [started?.jobId].filter(Boolean);
+    return this.waitForJobs(ids, signal, onProgress);
+  }
+
+  waitForJobs(jobIds, signal, onProgress) {
+    const ids = [...new Set((jobIds || []).map(String).filter(Boolean))];
+    if (!ids.length) return Promise.reject(new Error("生图任务不存在"));
+    const terminal = new Set(["completed", "failed", "cancelled", "interrupted"]);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const snapshots = new Map();
+      const unsubs = [];
+      const cleanup = () => {
+        for (const unsubscribe of unsubs) unsubscribe();
+        unsubs.length = 0;
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        for (const id of ids) {
+          try {
+            this.jobs.cancel(id, "用户取消");
+          } catch {
+            /* ignore */
+          }
+        }
+        reject(new Error("已取消"));
+      };
+      const finish = () => {
+        if (settled) return;
+        const list = ids.map((id) => snapshots.get(id)).filter(Boolean);
+        if (list.length !== ids.length || !list.every((item) => terminal.has(item.status))) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        const images = [];
+        const failures = [];
+        let revisedPrompt = null;
+        let transport = null;
+        let taskId = null;
+        for (const snapshot of list) {
+          if (!snapshot) continue;
+          if (snapshot.status === "completed") {
+            const result = snapshot.result || {};
+            if (Array.isArray(result.images)) images.push(...result.images);
+            if (!revisedPrompt && result.revisedPrompt) revisedPrompt = result.revisedPrompt;
+            if (!transport && result.transport) transport = result.transport;
+            if (!taskId && result.taskId) taskId = result.taskId;
+          } else {
+            failures.push({
+              jobId: snapshot.id,
+              status: snapshot.status,
+              error: snapshot.error || snapshot.message || "生成失败",
+            });
+          }
+        }
+        if (!images.length) {
+          const message = failures[0]?.error || "生图失败";
+          reject(new Error(message));
+          return;
+        }
+        resolve({
+          status: failures.length ? "partial" : "completed",
+          id: ids[0],
+          result: { images, revisedPrompt, transport, taskId },
+          failures,
+          jobs: list,
+        });
+      };
+      for (const id of ids) {
+        const unsubscribe = this.jobs.subscribe(id, (snapshot) => {
+          if (settled) return;
+          snapshots.set(id, snapshot);
+          try {
+            onProgress?.(snapshot);
+          } catch {
+            /* ignore */
+          }
+          finish();
+        });
+        unsubs.push(unsubscribe);
+        if (settled) unsubscribe();
+      }
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
   }
 
   async loadReference(args = {}) {
@@ -1495,6 +1935,11 @@ class ImageWorkbenchPlugin {
     const caps = this.provider.capabilities();
     return {
       ratio: pickString(raw.ratio, caps.ratios, DEFAULT_PREFERENCES.ratio),
+      resolution: pickString(
+        raw.resolution,
+        ["1K", "2K", "4K"],
+        DEFAULT_PREFERENCES.resolution,
+      ),
       count: clampInt(raw.count, DEFAULT_PREFERENCES.count, 1, MAX_COUNT),
       quality: pickString(raw.quality, caps.params.quality, DEFAULT_PREFERENCES.quality),
       background: pickString(raw.background, caps.params.background, DEFAULT_PREFERENCES.background),

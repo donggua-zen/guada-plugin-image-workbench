@@ -17,8 +17,22 @@ test("readConfig 空配置返回空供应商/模型与默认生成参数", () =>
   assert.equal(cfg.defaultSize, "1024x1024");
   assert.equal(cfg.timeoutSec, 120);
   assert.equal(cfg.i2iTransport, "auto");
+  assert.equal(cfg.maxConcurrency, 4);
+  assert.equal(cfg.batchSize, 1);
   assert.equal(clampInt("999", 120, 30, 300), 300);
   assert.equal(clampInt("x", 120, 30, 300), 120);
+});
+
+test("并发与批次配置按范围夹取", () => {
+  const cfg = readConfig({ maxConcurrency: 99, batchSize: 0 });
+  assert.equal(cfg.maxConcurrency, 16);
+  assert.equal(cfg.batchSize, 1);
+  const low = readConfig({ maxConcurrency: -3, batchSize: 8 });
+  assert.equal(low.maxConcurrency, 1);
+  assert.equal(low.batchSize, 4);
+  const publicValue = publicConfig(cfg, []);
+  assert.equal(publicValue.maxConcurrency, 16);
+  assert.equal(publicValue.batchSize, 1);
 });
 
 test("同一宿主供应商可添加多次，只按配置 id 去重", () => {

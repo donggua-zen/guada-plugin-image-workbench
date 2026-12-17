@@ -147,6 +147,6 @@ test("start_agent_turn 走 AgentRunner、跳过轮次并把图片写入图库", 
     assert.equal(plugin.jobs.listActive().length, 0);
   } finally {
     await plugin.onStop();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });

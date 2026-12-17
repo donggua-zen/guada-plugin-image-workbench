@@ -125,7 +125,7 @@ test("AgentStore 持久化并把流式消息标记为 interrupted", async () => 
     assert.match(loaded.error, /宿主重启/);
     assert.equal(reloaded.getThread().messages.length, 1);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -166,7 +166,7 @@ test("AgentRunner 只带生图工具并完成工具调用回灌", async () => {
     assert.equal(messages[3].content, "已经为你生成。");
     assert.equal(messages[3].status, "completed");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -226,7 +226,7 @@ test("AgentRunner 把生图失败作为工具结果返回给模型", async () =>
     assert.match(toolMessage.content, /上游不可用/);
     assert.equal(messages[messages.length - 1].content, "生成失败了。");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -264,6 +264,6 @@ test("AgentRunner 取消运行中的回合", async () => {
     const turn = await waitForTurn(runner, started.turnId);
     assert.equal(turn.status, "cancelled");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });

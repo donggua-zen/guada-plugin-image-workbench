@@ -828,10 +828,15 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+/* 竖屏图片不论张数，每张固定占一栏（1/4），避免单图或多图被放大。 */
+.round-images[data-portrait="true"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .tile {
   position: relative;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 4px;
   background: var(--c-pill);
   aspect-ratio: 4 / 3;
   box-shadow: 0 0 0 1px var(--c-border);
@@ -956,24 +961,72 @@
   color: var(--c-text-3);
 }
 
+.batch-failed-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: var(--c-pill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gd-color-danger, #c44455) 35%, transparent);
+}
+
+.batch-failed-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  color: var(--c-text-3);
+  text-align: center;
+}
+
+.batch-failed-content strong {
+  color: var(--gd-color-danger, #c44455);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.batch-failed-content span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--c-text-3);
+  font-size: 10.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.batch-failed-content small {
+  color: var(--c-text-3);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.batch-failed-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--gd-color-danger, #c44455);
+  opacity: 0.8;
+}
+
 .round-status-error {
   color: var(--gd-color-danger, #c44455);
   overflow-wrap: anywhere;
 }
 
-/* generating round: particle field (custom effect) */
+/* generating round: particle placeholder */
 .particle-tile {
   background: var(--c-surface);
   box-shadow: inset 0 0 0 1px var(--c-border);
-  border-radius: 12px;
+  border-radius: 4px;
 }
 
 .particle-field {
   position: absolute;
-  left: 20px;
-  top: 20px;
-  width: calc(100% - 40px);
-  height: calc(100% - 68px);
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
 }
 

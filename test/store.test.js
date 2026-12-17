@@ -50,7 +50,7 @@ test("保存、读取、删除图库条目", async () => {
   assert.equal(store.get(first.id), null);
   assert.equal(store.list().total, 1);
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("搜索 prompt/model/negative", async () => {
@@ -61,7 +61,7 @@ test("搜索 prompt/model/negative", async () => {
   await store.saveGenerated(PNG, { prompt: "森林小屋", model: "agnes" });
   assert.equal(store.list({ query: "雨夜" }).total, 1);
   assert.equal(store.list({ query: "agnes" }).total, 1);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("ID 路径穿越被拒绝", () => {
@@ -78,5 +78,5 @@ test("重启后重新扫描图库", async () => {
   const reopened = new ImageStore(dir);
   await reopened.init();
   assert.equal(reopened.get(item.id)?.prompt, "重启");
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });

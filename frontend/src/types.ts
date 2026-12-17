@@ -75,6 +75,8 @@ export interface PublicConfig {
   chatToolPrompt: string;
   timeoutSec: number;
   i2iTransport: "auto" | "edits" | "generations-image";
+  maxConcurrency: number;
+  batchSize: number;
 }
 
 export interface Capabilities {
@@ -95,6 +97,7 @@ export interface Capabilities {
 
 export interface Preferences {
   ratio: string;
+  resolution: string;
   count: number;
   quality: string;
   background: string;
@@ -143,6 +146,8 @@ export interface SettingsConfig {
   chatToolPrompt: string;
   timeoutSec: number;
   i2iTransport: "auto" | "edits" | "generations-image";
+  maxConcurrency: number;
+  batchSize: number;
 }
 
 export interface SaveSettingsPayload {
@@ -157,6 +162,8 @@ export interface SaveSettingsPayload {
     chatToolPrompt: string;
     timeoutSec: number;
     i2iTransport: "auto" | "edits" | "generations-image";
+    maxConcurrency: number;
+    batchSize: number;
   };
 }
 
@@ -166,9 +173,31 @@ export type RoundStatus =
   | "downloading"
   | "saving"
   | "completed"
+  | "partial"
   | "failed"
   | "cancelled"
   | "interrupted";
+
+export type BatchStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+export interface RoundBatch {
+  index: number;
+  requested: number;
+  jobId: string;
+  status: BatchStatus;
+  imageIds: string[];
+  actualCount: number;
+  warnings: { index: number | null; message: string }[];
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
 
 export interface RoundReference {
   galleryId: string | null;
@@ -187,6 +216,8 @@ export interface GenerationRound {
   ratio: string;
   size: string;
   count: number;
+  batchSize: number;
+  batches: RoundBatch[];
   quality: string;
   background: string;
   outputFormat: string;
@@ -216,6 +247,18 @@ export interface RoundPage {
   total: number;
   limit: number;
 }
+
+export interface RoundEventsSnapshot {
+  type: "snapshot";
+  rounds: GenerationRound[];
+}
+
+export interface RoundEventUpdate {
+  type: "round";
+  round: GenerationRound;
+}
+
+export type RoundEvent = RoundEventsSnapshot | RoundEventUpdate;
 
 export interface AgentToolCall {
   toolCallId: string;

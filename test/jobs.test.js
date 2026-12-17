@@ -43,7 +43,7 @@ test("任务完成后状态为 completed，并保留结果", async () => {
   const done = await waitFor(manager, job.id, (snapshot) => snapshot.status === "completed");
   assert.equal(done.result.images.length, 1);
   await manager.shutdown();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("取消运行中的任务", async () => {
@@ -70,7 +70,7 @@ test("取消运行中的任务", async () => {
   const done = await waitFor(manager, job.id, (snapshot) => snapshot.status === "cancelled");
   assert.equal(done.status, "cancelled");
   await manager.shutdown();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("重启后把未完成任务标记为 interrupted", async () => {
@@ -90,7 +90,7 @@ test("重启后把未完成任务标记为 interrupted", async () => {
   await reopened.init();
   assert.equal(reopened.get(job.id)?.status, "interrupted");
   await manager.shutdown();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("并发上限 1：第二个任务排队", async () => {
@@ -120,5 +120,98 @@ test("并发上限 1：第二个任务排队", async () => {
   await waitFor(manager, first.id, (snapshot) => snapshot.status === "completed");
   await waitFor(manager, second.id, (snapshot) => snapshot.status === "completed");
   await manager.shutdown();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+});
+
+test("并发上限 2：前两个运行，后续 FIFO 排队", async () => {
+  const dir = tmpDir();
+  const manager = new JobManager(dir, { concurrency: 2 });
+  await manager.init();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const order = [];
+  const makeJob = (name) =>
+    manager.create({
+      type: "generate",
+      total: 1,
+      run: async () => {
+        order.push(name);
+        await gate;
+        return {};
+      },
+    });
+  const first = makeJob("first");
+  const second = makeJob("second");
+  const third = makeJob("third");
+  await waitFor(manager, first.id, (snapshot) => snapshot.status === "running");
+  await waitFor(manager, second.id, (snapshot) => snapshot.status === "running");
+  assert.equal(manager.get(third.id)?.status, "queued");
+  assert.deepEqual(order, ["first", "second"]);
+  release();
+  await waitFor(manager, first.id, (snapshot) => snapshot.status === "completed");
+  await waitFor(manager, second.id, (snapshot) => snapshot.status === "completed");
+  await waitFor(manager, third.id, (snapshot) => snapshot.status === "running");
+  await waitFor(manager, third.id, (snapshot) => snapshot.status === "completed");
+  assert.deepEqual(order, ["first", "second", "third"]);
+  await manager.shutdown();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+});
+
+test("单个任务失败不会阻塞后续任务", async () => {
+  const dir = tmpDir();
+  const manager = new JobManager(dir, { concurrency: 1 });
+  await manager.init();
+  const failed = manager.create({
+    type: "generate",
+    total: 1,
+    run: async () => {
+      throw new Error("上游失败");
+    },
+  });
+  const next = manager.create({
+    type: "generate",
+    total: 1,
+    run: async () => ({ images: [{ id: "ok" }] }),
+  });
+  await waitFor(manager, failed.id, (snapshot) => snapshot.status === "failed");
+  await waitFor(manager, next.id, (snapshot) => snapshot.status === "completed");
+  await manager.shutdown();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+});
+
+test("调高并发后立即启动排队任务", async () => {
+  const dir = tmpDir();
+  const manager = new JobManager(dir, { concurrency: 1 });
+  await manager.init();
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = manager.create({
+    type: "generate",
+    total: 1,
+    run: async () => {
+      await gate;
+      return {};
+    },
+  });
+  const second = manager.create({
+    type: "generate",
+    total: 1,
+    run: async () => {
+      await gate;
+      return {};
+    },
+  });
+  await waitFor(manager, first.id, (snapshot) => snapshot.status === "running");
+  assert.equal(manager.get(second.id)?.status, "queued");
+  manager.setConcurrency(2);
+  await waitFor(manager, second.id, (snapshot) => snapshot.status === "running");
+  release();
+  await waitFor(manager, first.id, (snapshot) => snapshot.status === "completed");
+  await waitFor(manager, second.id, (snapshot) => snapshot.status === "completed");
+  await manager.shutdown();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });

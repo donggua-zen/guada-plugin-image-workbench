@@ -171,7 +171,7 @@ test("startGeneration 使用选中模型所属供应商", async () => {
     assert.equal(page.rounds[0].imageIds.length, 1);
     assert.equal(page.rounds[0].images[0].id, "image-1");
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -188,7 +188,7 @@ test("startGeneration 可切换到手动供应商并隔离 Key", async () => {
     assert.equal(captured[0].apiKey, "sk-manual");
     assert.equal(captured[0].request, null);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -201,7 +201,7 @@ test("显式指定不存在的模型时 fail-loud", async () => {
     );
     assert.equal(jobs.length, 0);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -214,7 +214,7 @@ test("没有添加任何图像模型时给出明确错误", async () => {
     );
     assert.equal(jobs.length, 0);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 
@@ -255,6 +255,6 @@ test("RPC list_models / test_connection 支持供应商草稿", async () => {
     assert.equal(testConnectionCalls[0].baseUrl, "https://override.test/v1");
     assert.equal(typeof testConnectionCalls[0].request, "function");
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });

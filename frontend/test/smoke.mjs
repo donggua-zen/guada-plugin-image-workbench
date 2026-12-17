@@ -27,6 +27,20 @@ const dom = new JSDOM("<!doctype html><html><body><div id=\"app\"></div></body><
 });
 
 const win = dom.window;
+win.matchMedia =
+  win.matchMedia ||
+  ((query) => ({
+    matches: false,
+    media: String(query || ""),
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent() {
+      return false;
+    },
+  }));
 for (const key of [
   "window",
   "document",
@@ -63,6 +77,26 @@ try {
 } catch {
   globalThis.window = win;
 }
+
+const eventSources = [];
+class SmokeEventSource {
+  constructor(url) {
+    this.url = url;
+    this.onmessage = null;
+    this.onerror = null;
+    this.onopen = null;
+    this.closed = false;
+    eventSources.push(this);
+  }
+  emit(payload) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+  close() {
+    this.closed = true;
+  }
+}
+globalThis.EventSource = SmokeEventSource;
+win.EventSource = SmokeEventSource;
 
 const Vue = await import("vue");
 
@@ -105,6 +139,8 @@ const bootstrapPayload = {
     defaultSize: "1024x1024",
     timeoutSec: 120,
     i2iTransport: "auto",
+    maxConcurrency: 4,
+    batchSize: 1,
   },
   capabilities: {
     modes: ["text", "image"],
@@ -112,10 +148,10 @@ const bootstrapPayload = {
     ratios: ["1:1", "4:3", "16:9", "3:4", "9:16"],
     sizes: {
       "1:1": [1024, 1024],
-      "4:3": [1152, 896],
-      "16:9": [1344, 768],
-      "3:4": [896, 1152],
-      "9:16": [768, 1344],
+      "4:3": [1152, 864],
+      "16:9": [1280, 720],
+      "3:4": [864, 1152],
+      "9:16": [720, 1280],
     },
     params: {
       quality: ["auto", "low", "medium", "high"],
@@ -225,6 +261,8 @@ const roundOne = {
   ratio: "4:3",
   size: "1152x896",
   count: 1,
+  batchSize: 1,
+  batches: [],
   quality: "auto",
   background: "auto",
   outputFormat: "png",
@@ -297,7 +335,7 @@ win.__GuaDaShared__ = {
   runtime: { dev: true },
   pluginApi: {
     baseURL: "/api/v1",
-    call: async (_pluginId, method) => {
+    call: async (_pluginId, method, _args) => {
       if (method === "bootstrap") return bootstrapPayload;
       if (method === "list_rounds") {
         return { rounds: [roundOne], total: 25, limit: 20 };
@@ -320,6 +358,60 @@ win.__GuaDaShared__ = {
           error: null,
         };
       }
+      if (method === "start_generation") {
+        submittedGeneration = _args;
+        startCallCount += 1;
+        const roundId = `round-test-${startCallCount}`;
+        const batchCount = Math.max(1, Number(_args.count) || 1);
+        return {
+          jobId: "job-test",
+          job: {
+            id: "job-test",
+            type: "generate",
+            label: "文生图",
+            status: "queued",
+            stage: "queued",
+            message: "排队中",
+            createdAt: Date.now(),
+            startedAt: null,
+            finishedAt: null,
+            progress: { index: 0, total: _args.count },
+            result: null,
+            error: null,
+          },
+          jobIds: Array.from({ length: batchCount }, (_item, index) => `job-test-${index + 1}`),
+          jobs: [],
+          roundId,
+          round: {
+            ...roundOne,
+            id: roundId,            jobId: "job-test",
+            prompt: _args.prompt,
+            status: "queued",
+            message: "排队中",
+            imageIds: [],
+            images: [],
+            ratio: _args.ratio,
+            count: _args.count,
+            batchSize: 1,
+            batches: Array.from({ length: batchCount }, (_item, index) => ({
+              index,
+              requested: 1,
+              jobId: `job-test-${index + 1}`,
+              status: "queued",
+              imageIds: [],
+              actualCount: 0,
+              warnings: [],
+              error: null,
+              startedAt: null,
+              finishedAt: null,
+            })),
+            size: _args.size,
+            createdAt: Date.now(),
+            startedAt: null,
+            finishedAt: null,
+          },
+        };
+      }
       if (method === "get_preferences") return bootstrapPayload.preferences;
       return {};
     },
@@ -327,6 +419,8 @@ win.__GuaDaShared__ = {
 };
 
 let registered = null;
+let submittedGeneration = null;
+let startCallCount = 0;
 win.__GuaDaModuleLoader__ = {
   register(id, exports) {
     if (id !== "image-workbench:ImageWorkbench") throw new Error(`unexpected id ${id}`);
@@ -420,6 +514,148 @@ if (!String(roundImages[0].getAttribute("src")).startsWith("data:image/gif")) {
 }
 if (!root.querySelector('[aria-label="开始生成"]')) throw new Error("send button did not render");
 if (errors.length) throw new Error(`Vue warnings: ${errors.slice(0, 3).join(" | ")}`);
+
+const promptEl = root.querySelector("#prompt");
+if (!promptEl) throw new Error("prompt editor did not render");
+if (promptEl.getAttribute("data-editor-handler") !== "true") {
+  throw new Error("prompt editor handler attribute missing");
+}
+const editorHandler = promptEl.__editorHandler;
+if (!editorHandler || typeof editorHandler.paste !== "function") {
+  throw new Error("prompt editor handler missing");
+}
+editorHandler.paste("比例数量测试");
+await new Promise((resolve) => setTimeout(resolve, 0));
+if ((promptEl.textContent || "").trim() !== "比例数量测试") {
+  throw new Error("editor handler paste did not reach the prompt");
+}
+const ratioButton = root.querySelector('[data-ratio="16:9"]');
+if (!ratioButton) throw new Error("16:9 ratio button did not render");
+ratioButton.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+const countButton = root.querySelector('[data-count="4"]');
+if (!countButton) throw new Error("4-count button did not render");
+countButton.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 0));
+const sendButton = root.querySelector("#sendBtn");
+sendButton.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 30));
+if (!submittedGeneration) throw new Error("start_generation was not called");
+if (submittedGeneration.ratio !== "16:9") {
+  throw new Error(`submitted ratio mismatch: ${submittedGeneration.ratio}`);
+}
+if (Number(submittedGeneration.count) !== 4) {
+  throw new Error(`submitted count mismatch: ${submittedGeneration.count}`);
+}
+if (submittedGeneration.size !== "1280x720") {
+  throw new Error(`submitted size mismatch: ${submittedGeneration.size}`);
+}
+if ((promptEl.textContent || "").trim() !== "比例数量测试") {
+  throw new Error("prompt should stay after generation submission");
+}
+const clearPromptButton = root.querySelector("#clearPromptBtn");
+if (!clearPromptButton) throw new Error("clear prompt button did not render");
+clearPromptButton.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 0));
+if ((promptEl.textContent || "").trim() !== "") {
+  throw new Error("clear prompt button did not clear the prompt");
+}
+if (root.querySelector("#clearPromptBtn")) {
+  throw new Error("clear prompt button should hide after prompt is cleared");
+}
+
+const roundEventSources = eventSources.filter((source) =>
+  String(source.url).includes("round-events"),
+);
+if (roundEventSources.length !== 1) {
+  throw new Error(`expected one global round event source, got ${roundEventSources.length}`);
+}
+const partialRound = {
+  ...roundOne,
+  id: "round-partial",
+  jobId: "job-partial-1",
+  prompt: "批次失败占位",
+  status: "partial",
+  message: "部分完成：成功 2 张，失败 1 批",
+  error: "上游批次失败",
+  ratio: "9:16",
+  count: 4,
+  batchSize: 2,
+  imageIds: ["img-1", "img-2"],
+  images: roundOne.images,
+  batches: [
+    {
+      index: 0,
+      requested: 2,
+      jobId: "job-partial-1",
+      status: "completed",
+      imageIds: ["img-1", "img-2"],
+      actualCount: 2,
+      warnings: [],
+      error: null,
+      startedAt: now,
+      finishedAt: now,
+    },
+    {
+      index: 1,
+      requested: 2,
+      jobId: "job-partial-2",
+      status: "failed",
+      imageIds: [],
+      actualCount: 0,
+      warnings: [],
+      error: "上游批次失败",
+      startedAt: now,
+      finishedAt: now,
+    },
+  ],
+  createdAt: now + 1,
+  startedAt: now,
+  finishedAt: now,
+};
+roundEventSources[0].emit({ type: "round", round: partialRound });
+await new Promise((resolve) => setTimeout(resolve, 10));
+const partialCard = root.querySelector('[data-round-status="partial"]');
+if (!partialCard) throw new Error("partial round did not render from global SSE");
+const partialGrid = partialCard.querySelector(".round-images");
+if (partialGrid?.getAttribute("data-count") !== "4") {
+  throw new Error("partial round grid should bucket to four columns");
+}
+if (partialGrid?.getAttribute("data-portrait") !== "true") {
+  throw new Error("partial round should keep portrait layout");
+}
+if (partialCard.querySelectorAll(".batch-failed-tile").length !== 2) {
+  throw new Error("failed batch should render one placeholder per requested image");
+}
+if (partialCard.querySelector(".round-batches")) {
+  throw new Error("terminal partial round should not render batch text chips");
+}
+if (partialCard.querySelector(".round-status-line")) {
+  throw new Error("terminal partial round with placeholders should not render status text");
+}
+if (!(partialCard.textContent || "").includes("第 2 批失败")) {
+  throw new Error("failed batch placeholder did not render");
+}
+if (!(partialCard.textContent || "").includes("上游批次失败")) {
+  throw new Error("failed batch reason did not render");
+}
+
+editorHandler.paste("第二次并发提交");
+await new Promise((resolve) => setTimeout(resolve, 0));
+root.querySelector("#sendBtn").dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 30));
+if (startCallCount !== 2) {
+  throw new Error(
+    `should allow a second submission while another round is active (prompt=${JSON.stringify(
+      promptEl.textContent || "",
+    )}, disabled=${root.querySelector("#sendBtn")?.disabled}, calls=${startCallCount}, type=${root.querySelector("#typeLabel")?.textContent}, model=${root.querySelector("#modelLabel")?.textContent})`,
+  );
+}
+if (!(root.textContent || "").includes("第二次并发提交")) {
+  throw new Error("second active round did not render");
+}
+if (eventSources.filter((source) => String(source.url).includes("round-events")).length !== 1) {
+  throw new Error("multiple active rounds should still share one global event source");
+}
 
 const typeButton = root.querySelector("#typeBtn");
 if (!typeButton) throw new Error("type button did not render");

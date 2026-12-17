@@ -6,7 +6,7 @@
   "license": "MIT",
   "main": "index.js",
   "scripts": {
-    "check": "node --check index.js && node --check lib/config.js && node --check lib/transport.js && node --check lib/http.js && node --check lib/multipart.js && node --check lib/store.js && node --check lib/jobs.js && node --check lib/rounds.js && node --check lib/agent.js && node --check lib/agent-runner.js && node --check lib/routes.js && node --check lib/uploads.js && node --check lib/image-meta.js && node --check lib/providers/openai-images.js",
+    "check": "node --check index.js && node --check lib/config.js && node --check lib/batches.js && node --check lib/transport.js && node --check lib/http.js && node --check lib/multipart.js && node --check lib/store.js && node --check lib/jobs.js && node --check lib/rounds.js && node --check lib/agent.js && node --check lib/agent-runner.js && node --check lib/routes.js && node --check lib/uploads.js && node --check lib/image-meta.js && node --check lib/providers/openai-images.js",
     "test": "node --test test/*.test.js",
     "verify": "node scripts/verify-host.js",
     "build:ui": "npm --prefix frontend run build",

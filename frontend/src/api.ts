@@ -81,12 +81,23 @@ export function createApi(pluginId: string, host?: PluginHost | null) {
       call<GalleryPage>("list_gallery", args),
     deleteGalleryItem: (id: string) => call<{ success: boolean; id: string }>("delete_gallery_item", { id }),
     startGeneration: (args: Record<string, unknown>) =>
-      call<{ jobId: string; job: JobSnapshot; roundId: string; round: GenerationRound }>(
-        "start_generation",
-        args,
-      ),
+      call<{
+        jobId: string;
+        job: JobSnapshot | null;
+        jobIds: string[];
+        jobs: JobSnapshot[];
+        roundId: string;
+        round: GenerationRound;
+      }>("start_generation", args),
     listRounds: (args: { limit?: number } = {}) => call<RoundPage>("list_rounds", args),
-    deleteRound: (id: string) => call<{ success: boolean; id: string }>("delete_round", { id }),
+    deleteRound: (id: string, deleteImages = false) =>
+      call<{
+        success: boolean;
+        id: string;
+        deleteImages: boolean;
+        deletedImageIds: string[];
+      }>("delete_round", { id, deleteImages }),
+    roundEventsUrl: () => url("round-events"),
     getAgentThread: () => call<AgentThread>("get_agent_thread"),
     startAgentTurn: (args: Record<string, unknown>) =>
       call<AgentStartResult>("start_agent_turn", args),
@@ -96,6 +107,10 @@ export function createApi(pluginId: string, host?: PluginHost | null) {
     agentEventsUrl: (turnId: string) => url(`agent/events/${encodeURIComponent(turnId)}`),
     getJob: (jobId: string) => call<JobSnapshot>("get_job", { jobId }),
     cancelJob: (jobId: string) => call<JobSnapshot>("cancel_job", { jobId }),
+    cancelRound: (roundId: string) =>
+      call<{ success: boolean; roundId: string; round: GenerationRound }>("cancel_job", {
+        roundId,
+      }),
     listModels: (target?: ImageModelTarget) =>
       call<{ models: string[]; error?: string | null; cached?: boolean }>("list_models", target),
     listPromptModels: () =>

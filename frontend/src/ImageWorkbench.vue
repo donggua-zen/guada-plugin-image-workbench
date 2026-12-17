@@ -106,6 +106,7 @@
               ref="composerEl"
               class="composer"
               :class="{ 'has-refs': references.length > 0, dragging }"
+              @dragenter.prevent="dragging = true"
               @dragover.prevent="dragging = true"
               @dragleave.prevent="onComposerDragLeave"
               @drop.prevent="onDrop"
@@ -136,10 +137,14 @@
                 class="prompt"
                 contenteditable="true"
                 role="textbox"
+                data-editor-handler="true"
                 aria-label="描述你的想法"
-                :data-placeholder="creationType === 'agent' ? '描述你想让 Agent 生成的图片，Agent 会调用生图工具' : '描述你的想法，用 @ 引用图片 / 视频 / 文件作为参考，用 / 使用技能'"
+                :data-placeholder="creationType === 'agent' ? '描述你想让 Agent 生成的图片，Agent 会调用生图工具' : '描述你的想法，用 @ 引用图片'"
                 @input="onPromptInput"
                 @paste="onPromptPaste"
+                @dragenter.prevent.stop="dragging = true"
+                @dragover.prevent.stop="dragging = true"
+                @drop.prevent.stop="onDrop"
               ></div>
 
               <div class="toolbar">
@@ -191,6 +196,18 @@
                 </div>
 
                 <div class="actions">
+                  <button
+                    v-if="creationType === 'image' && prompt.trim()"
+                    id="clearPromptBtn"
+                    type="button"
+                    class="optimize clear-prompt"
+                    aria-label="清空提示词"
+                    title="清空提示词"
+                    @click="clearPrompt"
+                  >
+                    <svg class="icon14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5h13"></path><path d="M7.5 5.5V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5"></path><path d="m5.5 5.5.7 10a1 1 0 0 0 1 .9h5.6a1 1 0 0 0 1-.9l.7-10"></path></svg>
+                    <span>清空</span>
+                  </button>
                   <button v-if="creationType === 'image'" id="optBtn" type="button" class="optimize" aria-label="优化提示词" @click="enhancePrompt">
                     <svg class="icon14 sparkle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path><path d="M4 17v2"></path><path d="M5 18H3"></path></svg>
                     <span id="optLabel">优化</span>
@@ -203,7 +220,7 @@
                     :aria-label="creationType === 'agent' ? '发送给 Agent' : '开始生成'"
                     @click="submitComposer"
                   >
-                    <span v-if="busy || agentBusy" class="spinner"></span>
+                    <span v-if="starting || agentBusy" class="spinner"></span>
                     <svg v-else class="icon16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>
                   </button>
                 </div>
@@ -306,7 +323,7 @@
                       :class="{ selected: ratio === value }"
                       :data-ratio="value"
                       :aria-pressed="ratio === value"
-                      @click="ratio = value"
+                      @click="setRatio(value)"
                     >
                       <span class="ratio-glyph"><span :style="ratioGlyphStyle(value)"></span></span>
                       <span>{{ value }}</span>
@@ -322,7 +339,7 @@
                       class="choice"
                       :class="{ selected: resolution === value }"
                       :aria-pressed="resolution === value"
-                      @click="resolution = value"
+                      @click="setResolution(value)"
                     >
                       {{ value }}
                     </button>
@@ -338,7 +355,7 @@
                       :class="{ selected: count === amount }"
                       :data-count="amount"
                       :aria-pressed="count === amount"
-                      @click="count = amount"
+                      @click="setCount(amount)"
                     >
                       {{ amount }} 张
                     </button>
@@ -436,6 +453,27 @@
 
     <WorkbenchToast :message="toastState.message" :type="toastState.type" />
     <GdImageViewer v-model:visible="viewerVisible" :urls="viewerUrls" :initial-index="viewerIndex" />
+    <GdDialog
+      v-model="confirmOpen"
+      :title="confirmTitle"
+      size="sm"
+      align-center
+      :append-to-body="false"
+    >
+      <p class="iw-confirm-copy">{{ confirmMessage }}</p>
+      <GdCheckbox
+        v-if="confirmCheckboxLabel"
+        class="iw-confirm-check"
+        :model-value="confirmCheckbox"
+        @change="(checked) => (confirmCheckbox = checked === true)"
+      >{{ confirmCheckboxLabel }}</GdCheckbox>
+      <template #footer>
+        <div class="iw-confirm-actions">
+          <GdButton plain :disabled="confirmBusy" @click="closeConfirm">取消</GdButton>
+          <GdButton type="danger" :loading="confirmBusy" @click="runConfirm">确定</GdButton>
+        </div>
+      </template>
+    </GdDialog>
   </div>
 </template>
 
@@ -478,13 +516,13 @@ import type {
   GenerationRound,
   ImageModelEntry,
   ImageModelTarget,
-  JobSnapshot,
   PluginHost,
   Preferences,
   PromptModelOption,
   ProviderOption,
   PublicConfig,
   ReferenceImage,
+  RoundEvent,
   SaveSettingsPayload,
   SettingsConfig,
 } from "./types";
@@ -571,6 +609,7 @@ const buildInfo = ref<BuildInfo | null>(null);
 const capabilities = ref<Capabilities | null>(null);
 const preferences = ref<Preferences>({
   ratio: "4:3",
+  resolution: "1K",
   count: 1,
   quality: "auto",
   background: "auto",
@@ -588,7 +627,6 @@ const preferences = ref<Preferences>({
 
 const rounds = ref<GenerationRound[]>([]);
 const roundsTotal = ref(0);
-const activeRoundId = ref("");
 const timelineScroller = ref<HTMLElement | null>(null);
 let initialScrollDone = false;
 
@@ -611,11 +649,9 @@ const galleryNextOffset = ref<number | null>(null);
 const galleryQuery = ref("");
 const galleryLoading = ref(false);
 
-const busy = ref(false);
-const job = ref<JobSnapshot | null>(null);
-const currentJobId = ref("");
-const jobStream = ref<EventSource | null>(null);
-const pollTimer = ref<ReturnType<typeof setTimeout> | null>(null);
+const starting = ref(false);
+const roundStream = ref<EventSource | null>(null);
+const roundPollTimer = ref<ReturnType<typeof setTimeout> | null>(null);
 const toastTimer = ref<ReturnType<typeof setTimeout> | null>(null);
 const searchTimer = ref<ReturnType<typeof setTimeout> | null>(null);
 const toastState = ref<{ message: string; type: "info" | "success" | "error" }>({
@@ -626,6 +662,52 @@ const toastState = ref<{ message: string; type: "info" | "success" | "error" }>(
 const viewerVisible = ref(false);
 const viewerIndex = ref(0);
 const viewerUrls = ref<string[]>([]);
+
+const confirmOpen = ref(false);
+const confirmTitle = ref("");
+const confirmMessage = ref("");
+const confirmCheckboxLabel = ref("");
+const confirmCheckbox = ref(false);
+const confirmBusy = ref(false);
+const confirmAction = ref<null | (() => void | Promise<void>)>(null);
+
+function askConfirm(
+  title: string,
+  message: string,
+  action: () => void | Promise<void>,
+  options: { checkboxLabel?: string } = {},
+) {
+  confirmTitle.value = title;
+  confirmMessage.value = message;
+  confirmCheckboxLabel.value = options.checkboxLabel || "";
+  confirmCheckbox.value = false;
+  confirmAction.value = action;
+  confirmBusy.value = false;
+  confirmOpen.value = true;
+}
+
+function closeConfirm() {
+  if (confirmBusy.value) return;
+  confirmOpen.value = false;
+  confirmCheckboxLabel.value = "";
+  confirmCheckbox.value = false;
+  confirmAction.value = null;
+}
+
+async function runConfirm() {
+  const action = confirmAction.value;
+  if (!action || confirmBusy.value) return;
+  confirmBusy.value = true;
+  try {
+    await action();
+  } finally {
+    confirmBusy.value = false;
+    confirmOpen.value = false;
+    confirmCheckboxLabel.value = "";
+    confirmCheckbox.value = false;
+    confirmAction.value = null;
+  }
+}
 
 const testing = ref(false);
 const testResult = ref("");
@@ -754,13 +836,47 @@ watch(maxReferences, (limit) => {
   showToast(`当前模型最多支持 ${limit} 张参考图`, "info");
 });
 
-async function selectImageModel(value: string) {
+let preferenceSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPreferencePatch: Partial<Preferences> = {};
+
+function queuePreferencesSave(patch: Partial<Preferences>) {
+  pendingPreferencePatch = { ...pendingPreferencePatch, ...patch };
+  if (preferenceSaveTimer) clearTimeout(preferenceSaveTimer);
+  preferenceSaveTimer = setTimeout(async () => {
+    const payload = pendingPreferencePatch;
+    pendingPreferencePatch = {};
+    preferenceSaveTimer = null;
+    try {
+      await api.savePreferences(payload);
+    } catch {
+      // 偏好保存失败不影响当前操作
+    }
+  }, 200);
+}
+
+function setRatio(value: string) {
+  ratio.value = value;
+  preferences.value = { ...preferences.value, ratio: value };
+  queuePreferencesSave({ ratio: value });
+}
+
+function setResolution(value: string) {
+  if (!["1K", "2K", "4K"].includes(value)) return;
+  resolution.value = value;
+  preferences.value = { ...preferences.value, resolution: value };
+  queuePreferencesSave({ resolution: value });
+}
+
+function setCount(value: number) {
+  count.value = value;
+  preferences.value = { ...preferences.value, count: value };
+  queuePreferencesSave({ count: value });
+}
+
+function selectImageModel(value: string) {
   model.value = value;
-  try {
-    preferences.value = await api.savePreferences({ imageModelId: value });
-  } catch {
-    // 偏好保存失败不影响本次切换
-  }
+  preferences.value = { ...preferences.value, imageModelId: value };
+  queuePreferencesSave({ imageModelId: value });
 }
 
 const qualityOptions = computed(() =>
@@ -883,7 +999,7 @@ const canSubmit = computed(() => {
     );
   }
   return (
-    !busy.value &&
+    !starting.value &&
     !enhancing.value &&
     prompt.value.trim().length > 0 &&
     Boolean(model.value)
@@ -939,6 +1055,9 @@ function mediaUrl(id: string): string {
 
 function applyPreferences(value: Preferences) {
   ratio.value = value.ratio || "4:3";
+  resolution.value = ["1K", "2K", "4K"].includes(value.resolution)
+    ? value.resolution
+    : "1K";
   count.value = Math.max(1, Math.min(capabilities.value?.maxCount || 4, Number(value.count) || 1));
   quality.value = value.quality || "auto";
   background.value = value.background || "auto";
@@ -1036,15 +1155,7 @@ async function bootstrap() {
     if (!entries.length) {
       showToast("请先在设置中添加并选择图像模型", "error");
     }
-    const active = (data.jobs || []).find((item) => ["queued", "running"].includes(item.status));
-    if (active) {
-      job.value = active;
-      currentJobId.value = active.id;
-      busy.value = true;
-      const round = rounds.value.find((item) => item.jobId === active.id);
-      activeRoundId.value = round?.id || "";
-      attachJob(active.id);
-    }
+    connectRoundEvents();
   } catch (error: any) {
     bootstrapError.value = error?.message || String(error);
     showToast(bootstrapError.value, "error");
@@ -1091,20 +1202,12 @@ function updateRound(id: string, patch: Partial<GenerationRound>) {
   );
 }
 
-function activeRound(): GenerationRound | null {
-  return (
-    rounds.value.find((round) => round.id === activeRoundId.value) ||
-    rounds.value.find((round) => round.jobId === currentJobId.value) ||
-    null
-  );
-}
-
 async function submitComposer() {
   if (creationType.value === "agent") {
     if (!agentBusy.value) void submitAgentTurn();
     return;
   }
-  if (busy.value) return;
+  if (starting.value) return;
   const text = prompt.value.trim();
   if (!text) {
     showToast("先写下一点画面灵感吧", "error");
@@ -1121,8 +1224,7 @@ async function submitComposer() {
 
   const sizeValue = sizeForResolution() || config.value?.defaultSize || "1024x1024";
 
-  busy.value = true;
-  job.value = null;
+  starting.value = true;
   paramsOpen.value = false;
   atOpen.value = false;
   try {
@@ -1149,25 +1251,17 @@ async function submitComposer() {
       referenceUploadId: references.value[0]?.id,
       referenceGalleryId: references.value[0]?.galleryId,
     });
-    job.value = result.job;
-    currentJobId.value = result.jobId;
-    activeRoundId.value = result.roundId;
     const round: GenerationRound = {
       ...result.round,
       images: result.round.images || [],
-      liveMessage: result.job.message,
-      liveProgress: result.job.progress,
     };
-    rounds.value = [...rounds.value, round].slice(-ROUND_RENDER_LIMIT);
-    roundsTotal.value = Math.max(roundsTotal.value + 1, rounds.value.length);
-    prompt.value = "";
-    negativePrompt.value = "";
-    references.value = [];
-    attachJob(result.jobId);
+    applyRoundSnapshot(round);
+    connectRoundEvents();
     void nextTick(() => scrollToLatest(true));
   } catch (error: any) {
-    busy.value = false;
     showToast(error?.message || "生成请求失败", "error");
+  } finally {
+    starting.value = false;
   }
 }
 
@@ -1391,137 +1485,153 @@ async function selectAgentModel(id: string) {
   }
 }
 
-function attachJob(jobId: string) {
-  closeJob();
-  currentJobId.value = jobId;
-  const stream = new EventSource(api.url(`events/${jobId}`));
-  jobStream.value = stream;
+const TERMINAL_ROUND_STATUSES = new Set([
+  "completed",
+  "partial",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+
+function applyRoundSnapshot(round: GenerationRound) {
+  const index = rounds.value.findIndex((item) => item.id === round.id);
+  if (index >= 0) {
+    const next = [...rounds.value];
+    next[index] = round;
+    rounds.value = next;
+    return;
+  }
+  rounds.value = [...rounds.value, round]
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(-ROUND_RENDER_LIMIT);
+  roundsTotal.value = Math.max(roundsTotal.value + 1, rounds.value.length);
+}
+
+function applyRoundSnapshotList(list: GenerationRound[]) {
+  rounds.value = [...list]
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(-ROUND_RENDER_LIMIT);
+  roundsTotal.value = Math.max(roundsTotal.value, rounds.value.length);
+}
+
+function announceRoundFinished(round: GenerationRound) {
+  const images = round.images || [];
+  const failedBatches = (round.batches || []).filter((batch) =>
+    ["failed", "interrupted"].includes(batch.status),
+  );
+  if (images.length) void loadGallery(true);
+  if (round.status === "completed") {
+    showToast(`已生成 ${images.length} 张图片`, "success");
+  } else if (round.status === "partial") {
+    // 成功图片和失败占位已经表达结果，不再重复弹提示。
+  } else if (round.status === "failed") {
+    // 失败批次已有占位显示原因；只有没有任何占位可表达的内部错误才弹窗。
+    if (!failedBatches.length) {
+      showToast(round.error || round.message || "生成失败", "error");
+    }
+  } else if (round.status === "cancelled") {
+    showToast("已取消本次生成", "info");
+  } else {
+    showToast(round.message || "任务已中断", "error");
+  }
+}
+
+function handleRoundEvent(round: GenerationRound) {
+  const previous = rounds.value.find((item) => item.id === round.id);
+  applyRoundSnapshot(round);
+  if (
+    previous &&
+    !TERMINAL_ROUND_STATUSES.has(previous.status) &&
+    TERMINAL_ROUND_STATUSES.has(round.status)
+  ) {
+    announceRoundFinished(round);
+  }
+}
+
+function connectRoundEvents() {
+  if (roundStream.value || typeof EventSource === "undefined") return;
+  const stream = new EventSource(api.roundEventsUrl());
+  roundStream.value = stream;
+
+  stream.onopen = () => {
+    stopRoundPolling();
+  };
   stream.onmessage = (event) => {
     try {
-      const snapshot = JSON.parse(event.data) as JobSnapshot;
-      handleJob(snapshot);
+      const payload = JSON.parse(event.data) as RoundEvent;
+      if (payload.type === "snapshot") {
+        applyRoundSnapshotList(payload.rounds || []);
+      } else if (payload.type === "round" && payload.round) {
+        handleRoundEvent(payload.round);
+      }
     } catch {
       // 忽略非 JSON 心跳
     }
   };
   stream.onerror = () => {
-    if (jobStream.value === stream) {
-      stream.close();
-      jobStream.value = null;
-      startPolling(jobId);
-    }
+    if (roundStream.value !== stream) return;
+    stream.close();
+    roundStream.value = null;
+    startRoundPolling();
   };
 }
 
-function handleJob(snapshot: JobSnapshot) {
-  job.value = snapshot;
-  const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(snapshot.status);
-  const round = activeRound();
-  if (!terminal) {
-    if (round) {
-      updateRound(round.id, {
-        status: snapshot.status,
-        liveMessage: snapshot.message,
-        liveProgress: snapshot.progress,
-      });
-    }
-    return;
-  }
-
-  closeJob();
-  busy.value = false;
-  if (round) {
-    if (snapshot.status === "completed") {
-      const images = snapshot.result?.images || [];
-      updateRound(round.id, {
-        status: "completed",
-        message: "生成完成",
-        error: null,
-        images,
-        imageIds: images.map((item) => item.id),
-        revisedPrompt: snapshot.result?.revisedPrompt ?? null,
-        liveMessage: undefined,
-        liveProgress: null,
-      });
-    } else {
-      updateRound(round.id, {
-        status: snapshot.status,
-        message: snapshot.message || "",
-        error: snapshot.error || null,
-        liveMessage: undefined,
-        liveProgress: null,
-      });
-    }
-  }
-  activeRoundId.value = "";
-
-  if (snapshot.status === "completed") {
-    const images = snapshot.result?.images || [];
-    if (images.length) {
-      showToast(`已生成 ${images.length} 张图片`, "success");
-      void refreshRounds();
-      void loadGallery(true);
-    } else {
-      showToast("任务完成但没有返回图片", "error");
-    }
-  } else if (snapshot.status === "failed") {
-    showToast(snapshot.error || snapshot.message || "生成失败", "error");
-  } else if (snapshot.status === "cancelled") {
-    showToast("已取消本次生成", "info");
-  } else {
-    showToast(snapshot.message || "任务已中断", "error");
+function stopRoundPolling() {
+  if (roundPollTimer.value) {
+    clearTimeout(roundPollTimer.value);
+    roundPollTimer.value = null;
   }
 }
 
-function startPolling(jobId: string) {
-  if (pollTimer.value) clearTimeout(pollTimer.value);
+function startRoundPolling() {
+  if (roundPollTimer.value) return;
   const tick = async () => {
+    roundPollTimer.value = null;
+    if (roundStream.value) return;
     try {
-      const snapshot = await api.getJob(jobId);
-      handleJob(snapshot);
-      if (!["completed", "failed", "cancelled", "interrupted"].includes(snapshot.status)) {
-        pollTimer.value = setTimeout(tick, 1500);
-      }
+      await refreshRounds();
     } catch {
-      pollTimer.value = setTimeout(tick, 3000);
+      // refreshRounds 自己会提示错误
+    }
+    if (!roundStream.value) {
+      roundPollTimer.value = setTimeout(tick, 1500);
     }
   };
-  pollTimer.value = setTimeout(tick, 800);
+  roundPollTimer.value = setTimeout(tick, 800);
 }
 
-function closeJob() {
-  if (jobStream.value) {
-    jobStream.value.close();
-    jobStream.value = null;
+function closeRoundEvents() {
+  if (roundStream.value) {
+    roundStream.value.close();
+    roundStream.value = null;
   }
-  if (pollTimer.value) {
-    clearTimeout(pollTimer.value);
-    pollTimer.value = null;
-  }
+  stopRoundPolling();
 }
 
 async function cancelGeneration(roundArg?: GenerationRound) {
-  const jobId = roundArg?.jobId || currentJobId.value || job.value?.id || "";
-  const round = roundArg || activeRound();
-  closeJob();
-  busy.value = false;
-  if (jobId) {
-    try {
-      await api.cancelJob(jobId);
-    } catch {
-      // 任务可能已经结束
-    }
+  const round =
+    roundArg ||
+    rounds.value.find((item) => !TERMINAL_ROUND_STATUSES.has(item.status)) ||
+    null;
+  if (!round) return;
+  try {
+    await api.cancelRound(round.id);
+  } catch {
+    // 轮次可能已经结束
   }
-  if (round) {
-    updateRound(round.id, {
-      status: "cancelled",
-      message: "已取消",
-      error: null,
-      liveMessage: undefined,
-      liveProgress: null,
-    });
-  }
-  activeRoundId.value = "";
+  const finishedAt = Date.now();
+  applyRoundSnapshot({
+    ...round,
+    status: "cancelled",
+    message: "已取消",
+    error: null,
+    finishedAt,
+    batches: (round.batches || []).map((batch) =>
+      ["queued", "running"].includes(batch.status)
+        ? { ...batch, status: "cancelled", error: null, finishedAt }
+        : batch,
+    ),
+  });
   showToast("已取消本次生成", "info");
 }
 
@@ -1537,39 +1647,64 @@ async function deleteRound(round: GenerationRound) {
     showToast("生成中的轮次不能删除", "info");
     return;
   }
-  if (!window.confirm("删除这条轮次？图库中的图片会保留。")) return;
-  try {
-    await api.deleteRound(round.id);
-    rounds.value = rounds.value.filter((item) => item.id !== round.id);
-    roundsTotal.value = Math.max(0, roundsTotal.value - 1);
-    showToast("轮次已删除，图库图片保留", "success");
-  } catch (error: any) {
-    showToast(error?.message || "删除轮次失败", "error");
-  }
+  askConfirm(
+    "删除轮次",
+    "删除这条轮次？图库中的图片默认保留。",
+    async () => {
+      const deleteImages = confirmCheckbox.value;
+      try {
+        const result = await api.deleteRound(round.id, deleteImages);
+        const removedIds = new Set(result.deletedImageIds || []);
+        rounds.value = rounds.value.filter((item) => item.id !== round.id);
+        roundsTotal.value = Math.max(0, roundsTotal.value - 1);
+        if (deleteImages) {
+          if (removedIds.size) {
+            gallery.value = gallery.value.filter((item) => !removedIds.has(item.id));
+            rounds.value = rounds.value.map((item) => ({
+              ...item,
+              imageIds: (item.imageIds || []).filter((id) => !removedIds.has(id)),
+              images: (item.images || []).filter((image) => !removedIds.has(image.id)),
+            }));
+            void loadGallery(true);
+          }
+          showToast(
+            `轮次已删除，同时删除 ${removedIds.size} 张图片`,
+            "success",
+          );
+        } else {
+          showToast("轮次已删除，图库图片保留", "success");
+        }
+      } catch (error: any) {
+        showToast(error?.message || "删除轮次失败", "error");
+      }
+    },
+    { checkboxLabel: "同时删除本轮次的图片" },
+  );
 }
 
 async function deleteItem(item: GalleryItem) {
-  if (!window.confirm("删除这张图片？此操作不可撤销。")) return;
-  try {
-    await api.deleteGalleryItem(item.id);
-    gallery.value = gallery.value.filter((entry) => entry.id !== item.id);
-    rounds.value = rounds.value.map((round) => ({
-      ...round,
-      images: round.images.filter((entry) => entry.id !== item.id),
-    }));
-    agentThread.value = {
-      ...agentThread.value,
-      messages: agentThread.value.messages.map((message) => ({
-        ...message,
-        images: (message.images || []).filter((entry) => entry.id !== item.id),
-        imageIds: (message.imageIds || []).filter((id) => id !== item.id),
-      })),
-    };
-    galleryTotal.value = Math.max(0, galleryTotal.value - 1);
-    showToast("已删除", "success");
-  } catch (error: any) {
-    showToast(error?.message || "删除失败", "error");
-  }
+  askConfirm("删除图片", "删除这张图片？此操作不可撤销。", async () => {
+    try {
+      await api.deleteGalleryItem(item.id);
+      gallery.value = gallery.value.filter((entry) => entry.id !== item.id);
+      rounds.value = rounds.value.map((round) => ({
+        ...round,
+        images: round.images.filter((entry) => entry.id !== item.id),
+      }));
+      agentThread.value = {
+        ...agentThread.value,
+        messages: agentThread.value.messages.map((message) => ({
+          ...message,
+          images: (message.images || []).filter((entry) => entry.id !== item.id),
+          imageIds: (message.imageIds || []).filter((id) => id !== item.id),
+        })),
+      };
+      galleryTotal.value = Math.max(0, galleryTotal.value - 1);
+      showToast("已删除", "success");
+    } catch (error: any) {
+      showToast(error?.message || "删除失败", "error");
+    }
+  });
 }
 
 function downloadItem(item: GalleryItem) {
@@ -1765,8 +1900,19 @@ function onFileChange(event: Event) {
 
 function onDrop(event: DragEvent) {
   dragging.value = false;
-  const files = Array.from(event.dataTransfer?.files || []);
-  if (files.length) void addReferenceFiles(files);
+  const data = event.dataTransfer;
+  const files = Array.from(data?.files || []);
+  if (!files.length && data?.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== "file") continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  const images = files.filter(
+    (file) => !file.type || file.type.startsWith("image/"),
+  );
+  if (images.length) void addReferenceFiles(images);
 }
 
 function removeReference(index: number) {
@@ -1826,8 +1972,18 @@ function applyOptimizedPrompt() {
   });
 }
 
+function clearPrompt() {
+  prompt.value = "";
+  optPanelOpen.value = false;
+  void nextTick(() => {
+    promptInput.value?.focus();
+  });
+}
+
 function readPromptText(el: HTMLElement): string {
-  return (el.innerText || "").replace(/\u00a0/g, " ").replace(/\n$/, "");
+  const rendered = typeof el.innerText === "string" ? el.innerText : "";
+  const text = rendered.trim() ? rendered : el.textContent || "";
+  return text.replace(/\u00a0/g, " ").replace(/\n$/, "");
 }
 
 function syncPromptDom() {
@@ -1853,12 +2009,147 @@ function onPromptInput() {
   prompt.value = text;
 }
 
+type PromptEditorHandler = {
+  getSelectionText: () => string;
+  paste: (text: string) => void;
+  pasteFromClipboard: () => Promise<void>;
+  deleteSelection: () => void;
+  selectAll: () => void;
+};
+
+function ensurePromptCaret(el: HTMLElement) {
+  el.focus();
+  const selection = window.getSelection();
+  if (!selection) return;
+  if (selection.rangeCount > 0 && el.contains(selection.anchorNode)) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function insertTextIntoPrompt(text: string) {
+  const el = promptInput.value;
+  if (!el || !text) return;
+  ensurePromptCaret(el);
+  let inserted = false;
+  try {
+    inserted = document.execCommand("insertText", false, text);
+  } catch {
+    inserted = false;
+  }
+  if (!inserted) {
+    const selection = window.getSelection();
+    const range =
+      selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    if (!range) return;
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    range.setStartAfter(node);
+    range.collapse(true);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+  onPromptInput();
+}
+
+function clipboardImageFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const direct = Array.from(data.files || []).filter((file) =>
+    file.type.startsWith("image/"),
+  );
+  if (direct.length) return direct;
+  const fromItems: File[] = [];
+  for (const item of Array.from(data.items || [])) {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file) fromItems.push(file);
+  }
+  return fromItems;
+}
+
+function attachPromptEditorHandler(el: HTMLElement) {
+  const target = el as HTMLElement & {
+    __editorHandler?: PromptEditorHandler;
+  };
+  target.__editorHandler = {
+    getSelectionText: () => {
+      const selection = window.getSelection();
+      if (
+        !selection ||
+        selection.rangeCount === 0 ||
+        !el.contains(selection.anchorNode)
+      ) {
+        return "";
+      }
+      return selection.toString();
+    },
+    paste: (text: string) => {
+      insertTextIntoPrompt(text);
+    },
+    pasteFromClipboard: async () => {
+      const host = window as typeof window & {
+        electronAPI?: { clipboardIPC?: { paste?: () => Promise<unknown> } };
+      };
+      ensurePromptCaret(el);
+      if (host.electronAPI?.clipboardIPC?.paste) {
+        await host.electronAPI.clipboardIPC.paste();
+        return;
+      }
+      try {
+        const text = await navigator.clipboard?.readText?.();
+        if (text) insertTextIntoPrompt(text);
+      } catch {
+        // 浏览器不允许读取剪贴板时保持无操作
+      }
+    },
+    deleteSelection: () => {
+      const selection = window.getSelection();
+      if (
+        !selection ||
+        selection.rangeCount === 0 ||
+        !el.contains(selection.anchorNode)
+      ) {
+        return;
+      }
+      selection.deleteFromDocument();
+      onPromptInput();
+    },
+    selectAll: () => {
+      el.focus();
+      const selection = window.getSelection();
+      if (!selection) return;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    },
+  };
+  el.setAttribute("data-editor-handler", "true");
+}
+
 function onPromptPaste(event: ClipboardEvent) {
+  const images = clipboardImageFiles(event.clipboardData);
+  if (images.length) {
+    event.preventDefault();
+    void addReferenceFiles(images);
+    return;
+  }
   const text = event.clipboardData?.getData("text/plain") || "";
   if (!text) return;
   event.preventDefault();
-  document.execCommand("insertText", false, text);
+  insertTextIntoPrompt(text);
 }
+
+watch(
+  promptInput,
+  (el) => {
+    if (el) attachPromptEditorHandler(el);
+  },
+  { flush: "post" },
+);
 
 watch(prompt, () => {
   void nextTick(syncPromptDom);
@@ -1964,7 +2255,7 @@ function onWindowResize() {
 function retryRound(round: GenerationRound) {
   reuseRound(round);
   void nextTick(() => {
-    if (!busy.value) void submitComposer();
+    if (canSubmit.value) void submitComposer();
   });
 }
 
@@ -2122,7 +2413,7 @@ function onKeydown(event: KeyboardEvent) {
   if (view.value !== "create") return;
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
     event.preventDefault();
-    if (!busy.value) void submitComposer();
+    if (canSubmit.value) void submitComposer();
   }
 }
 
@@ -2156,9 +2447,10 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("mousedown", onWindowPointerDown, true);
   window.removeEventListener("resize", onWindowResize);
-  closeJob();
+  closeRoundEvents();
   closeAgent();
   if (toastTimer.value) clearTimeout(toastTimer.value);
   if (searchTimer.value) clearTimeout(searchTimer.value);
+  if (preferenceSaveTimer) clearTimeout(preferenceSaveTimer);
 });
 </script>

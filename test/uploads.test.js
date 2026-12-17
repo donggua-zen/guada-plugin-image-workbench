@@ -29,17 +29,17 @@ test("保存参考图并读取 data URL", async () => {
 
   const data = await loadUploadAsDataUrl(dir, meta.id);
   assert.match(data.dataUrl, /^data:image\/png;base64,/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("非图片内容被拒绝", async () => {
   const dir = tmpDir();
   await assert.rejects(() => saveUpload(dir, Buffer.from("<html>"), "x.png"), /不是有效图片/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
 
 test("参考图 ID 路径穿越被拒绝", async () => {
   const dir = tmpDir();
   await assert.rejects(() => getUpload(dir, "../x"), /非法参考图 ID/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
 });
