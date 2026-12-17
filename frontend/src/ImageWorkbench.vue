@@ -58,7 +58,12 @@
                 <span class="empty-note">支持参考图 · 可以连续调整画面</span>
               </div>
 
-              <template v-if="creationType === 'image'">
+              <TransitionGroup
+                v-if="creationType === 'image'"
+                name="round-group"
+                tag="div"
+                class="round-groups"
+              >
                 <section
                   v-for="group in roundGroups"
                   :key="group.key"
@@ -66,7 +71,7 @@
                   aria-label="生成记录"
                 >
                   <h2 class="round-group-label">{{ group.label }}</h2>
-                  <div class="round-list">
+                  <TransitionGroup name="round-item" tag="div" class="round-list">
                     <RoundCard
                       v-for="round in group.rounds"
                       :key="round.id"
@@ -83,9 +88,9 @@
                       @delete-round="deleteRound"
                       @image-load="followAfterImageLoad"
                     />
-                  </div>
+                  </TransitionGroup>
                 </section>
-              </template>
+              </TransitionGroup>
 
               <AgentThread
                 v-else-if="agentThread.messages.length"
@@ -1224,33 +1229,38 @@ async function submitComposer() {
 
   const sizeValue = sizeForResolution() || config.value?.defaultSize || "1024x1024";
 
+  await dispatchGeneration({
+    mode: mode.value,
+    prompt: text,
+    negativePrompt: supportsNegativePrompt.value ? negativePrompt.value : "",
+    ratio: ratio.value,
+    size: sizeValue,
+    count: count.value,
+    quality: quality.value,
+    background: background.value,
+    outputFormat: outputFormat.value,
+    compression: compression.value,
+    moderation: moderation.value,
+    seed: supportsSeed.value && sendSeed.value ? seed.value : undefined,
+    sendSeed: supportsSeed.value && sendSeed.value,
+    sendNegative: supportsNegativePrompt.value && sendNegative.value,
+    imageModelId: model.value,
+    references: references.value.map((item) => ({
+      uploadId: item.id || null,
+      galleryId: item.galleryId || null,
+    })),
+    referenceUploadId: references.value[0]?.id,
+    referenceGalleryId: references.value[0]?.galleryId,
+  });
+}
+
+async function dispatchGeneration(payload: Record<string, unknown>) {
+  if (starting.value) return;
   starting.value = true;
   paramsOpen.value = false;
   atOpen.value = false;
   try {
-    const result = await api.startGeneration({
-      mode: mode.value,
-      prompt: text,
-      negativePrompt: supportsNegativePrompt.value ? negativePrompt.value : "",
-      ratio: ratio.value,
-      size: sizeValue,
-      count: count.value,
-      quality: quality.value,
-      background: background.value,
-      outputFormat: outputFormat.value,
-      compression: compression.value,
-      moderation: moderation.value,
-      seed: supportsSeed.value && sendSeed.value ? seed.value : undefined,
-      sendSeed: supportsSeed.value && sendSeed.value,
-      sendNegative: supportsNegativePrompt.value && sendNegative.value,
-      imageModelId: model.value,
-      references: references.value.map((item) => ({
-        uploadId: item.id || null,
-        galleryId: item.galleryId || null,
-      })),
-      referenceUploadId: references.value[0]?.id,
-      referenceGalleryId: references.value[0]?.galleryId,
-    });
+    const result = await api.startGeneration(payload);
     const round: GenerationRound = {
       ...result.round,
       images: result.round.images || [],
@@ -2252,11 +2262,62 @@ function onWindowResize() {
   if (agentModelOpen.value) agentModelLeft.value = panelLeftFor(modelBtnEl.value, 320);
 }
 
+function generationPayloadFromRound(round: GenerationRound): Record<string, unknown> | null {
+  const entry = imageModels.value.find(
+    (candidate) =>
+      candidate.providerConfigId === round.providerConfigId &&
+      candidate.model === round.model,
+  );
+  if (!entry) {
+    showToast("原轮模型已不存在，请重新选择模型后再试", "error");
+    return null;
+  }
+  const roundReferences =
+    round.references && round.references.length
+      ? round.references
+      : round.reference
+        ? [round.reference]
+        : [];
+  const references = roundReferences
+    .map((item) => ({
+      uploadId: item.uploadId || null,
+      galleryId: item.galleryId || null,
+    }))
+    .filter((item) => item.uploadId || item.galleryId);
+  if (round.mode === "image" && !references.length) {
+    showToast("原轮参考图已不存在，无法再次生成", "error");
+    return null;
+  }
+  return {
+    mode: round.mode,
+    prompt: round.prompt,
+    negativePrompt: round.negativePrompt,
+    ratio: round.ratio,
+    size: round.size,
+    count: round.count,
+    quality: round.quality,
+    background: round.background,
+    outputFormat: round.outputFormat,
+    compression: round.compression,
+    moderation: round.moderation,
+    seed:
+      round.sendSeed && round.seed !== null && round.seed !== undefined
+        ? round.seed
+        : undefined,
+    sendSeed: round.sendSeed === true,
+    sendNegative: round.sendNegative === true,
+    imageModelId: entry.id,
+    references,
+    referenceUploadId: references[0]?.uploadId || undefined,
+    referenceGalleryId: references[0]?.galleryId || undefined,
+  };
+}
+
 function retryRound(round: GenerationRound) {
-  reuseRound(round);
-  void nextTick(() => {
-    if (canSubmit.value) void submitComposer();
-  });
+  if (starting.value) return;
+  const payload = generationPayloadFromRound(round);
+  if (!payload) return;
+  void dispatchGeneration(payload);
 }
 
 function markRoundCopied(round: GenerationRound) {

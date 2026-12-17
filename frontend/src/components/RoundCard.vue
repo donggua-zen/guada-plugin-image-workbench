@@ -17,10 +17,11 @@
       <div
         v-for="index in placeholderCount"
         :key="index"
-        class="tile particle-tile"
+        class="tile aurora-tile"
         :style="ratioStyle"
       >
-        <ParticleField />
+        <div class="aurora-blob aurora-a"></div>
+        <div class="aurora-blob aurora-b"></div>
       </div>
     </div>
 
@@ -125,7 +126,6 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import ParticleField from "./ParticleField.vue";
 import type { GalleryItem, GenerationRound, RoundBatch } from "../types";
 
 const props = defineProps<{

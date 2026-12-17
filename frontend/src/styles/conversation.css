@@ -738,10 +738,17 @@
 
 /* ---------- round feed ---------- */
 
+.round-groups {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .rounds {
   position: relative;
   width: 100%;
-  margin: 0 0 8px;
+  margin: 0;
 }
 
 .round-group-label {
@@ -754,9 +761,38 @@
 }
 
 .round-list {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 36px;
+}
+
+.round-group-move,
+.round-item-move {
+  transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.round-group-enter-active,
+.round-group-leave-active,
+.round-item-enter-active,
+.round-item-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.round-group-leave-active,
+.round-item-leave-active {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+}
+
+.round-group-enter-from,
+.round-group-leave-to,
+.round-item-enter-from,
+.round-item-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.99);
 }
 
 .round-card {
@@ -1015,19 +1051,60 @@
   overflow-wrap: anywhere;
 }
 
-/* generating round: particle placeholder */
-.particle-tile {
-  background: var(--c-surface);
+/* generating round: aurora gradient placeholder */
+.aurora-tile {
+  background: color-mix(in srgb, var(--c-accent) 6%, var(--c-surface));
   box-shadow: inset 0 0 0 1px var(--c-border);
   border-radius: 4px;
+  overflow: hidden;
 }
 
-.particle-field {
+.aurora-blob {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
+  width: 110%;
+  height: 110%;
+  border-radius: 45% 55% 60% 40%;
+  filter: blur(16px);
+  opacity: 0.55;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.aurora-a {
+  background: radial-gradient(
+    circle at 35% 35%,
+    color-mix(in srgb, var(--c-accent) 55%, transparent),
+    transparent 65%
+  );
+  animation: auroraFloatA 6s ease-in-out infinite;
+}
+
+.aurora-b {
+  background: radial-gradient(
+    circle at 65% 60%,
+    color-mix(in srgb, #8b5cf6 45%, var(--c-accent)),
+    transparent 65%
+  );
+  animation: auroraFloatB 7.5s ease-in-out infinite;
+}
+
+@keyframes auroraFloatA {
+  0%, 100% { transform: translate(-18%, -12%) rotate(0deg) scale(1); }
+  50% { transform: translate(12%, 18%) rotate(45deg) scale(1.2); }
+}
+
+@keyframes auroraFloatB {
+  0%, 100% { transform: translate(14%, 16%) rotate(0deg) scale(1.1); }
+  50% { transform: translate(-16%, -14%) rotate(-40deg) scale(0.9); }
+}
+
+/* 同一轮次的多张占位移开动画节奏，避免同步闪烁 */
+.round-images .tile:nth-child(2) .aurora-blob { animation-delay: -2s; }
+.round-images .tile:nth-child(3) .aurora-blob { animation-delay: -4s; }
+.round-images .tile:nth-child(4) .aurora-blob { animation-delay: -6s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob { animation: none; }
 }
 
 .gen-label {
