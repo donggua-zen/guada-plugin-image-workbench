@@ -138,7 +138,7 @@ class ImageWorkbenchPlugin {
     this._modelCache = null;
     this.manifest = {
       id: PLUGIN_ID,
-      name: "图片创作",
+      name: "图片创作工作台",
       version: "0.1.0",
       description: "OpenAI 兼容生图工作台：文生图、图生图、参数面板与本地图库",
       author: "donggua-zen",
@@ -160,7 +160,7 @@ class ImageWorkbenchPlugin {
       mode: "single",
       order: 200,
       loadMode: "lazy",
-      meta: { label: "图片创作", icon: "image", iconSvg: NAV_ICON_SVG },
+      meta: { label: "图片创作工作台", icon: "image", iconSvg: NAV_ICON_SVG },
     });
 
     ctx.rpc.register({
@@ -276,7 +276,7 @@ class ImageWorkbenchPlugin {
     if (!cfg.chatToolEnabled) throw new Error("会话生图未启用");
     const entries = cfg.imageModels || [];
     const model = entries.find((entry) => entry.id === cfg.chatToolModelId) || entries[0];
-    if (!model) throw new Error("没有可用的生图模型，请到图片创作 → 设置 添加模型");
+    if (!model) throw new Error("没有可用的生图模型，请到图片创作工作台 → 设置 添加模型");
     const prompt = String(args.prompt || "").trim();
     if (!prompt) throw new Error("prompt 不能为空");
     const caps = this.provider.capabilities();
@@ -1135,7 +1135,7 @@ class ImageWorkbenchPlugin {
         (cfg.imageModels || [])[0] ||
         null;
     if (!imageModel) {
-      throw new Error("还没有添加生图模型。请到 图片创作 → 设置 添加供应商和模型。");
+      throw new Error("还没有添加生图模型。请到 图片创作工作台 → 设置 添加供应商和模型。");
     }
     const imageProvider = (cfg.imageProviders || []).find(
       (provider) => provider.id === imageModel.providerConfigId,
@@ -2196,7 +2196,7 @@ class ImageWorkbenchPlugin {
     const prefs = this.getPreferencesSync();
     const modelId = String(args.modelId || prefs.promptModelId || "").trim();
     if (!modelId) {
-      throw new Error("请到「图片创作 → 设置 → 创作设置」选择提示词优化模型");
+      throw new Error("请到「图片创作工作台 → 设置 → 创作设置」选择提示词优化模型");
     }
     const images = (Array.isArray(args.images) ? args.images : [])
       .filter((item) => typeof item === "string" && item.startsWith("data:image/"))

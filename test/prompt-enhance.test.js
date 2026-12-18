@@ -53,7 +53,7 @@ test("enhancePrompt 未选择模型时 fail-loud，不调用宿主模型", async
 
   await assert.rejects(
     () => plugin.enhancePrompt({ prompt: "一只猫" }),
-    /请到「图片创作 → 设置 → 创作设置」选择提示词优化模型/,
+    /请到「图片创作工作台 → 设置 → 创作设置」选择提示词优化模型/,
   );
   assert.equal(calls.length, 0);
 });
