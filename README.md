@@ -89,6 +89,7 @@ test_connection
 enhance_prompt
 get_preferences
 save_preferences
+list_templates
 ```
 
 自定义 HTTP 路由：
@@ -99,7 +100,18 @@ GET  /api/v1/plugins/image-workbench/http/upload/:id
 POST /api/v1/plugins/image-workbench/http/upload
 GET  /api/v1/plugins/image-workbench/http/events/:jobId
 GET  /api/v1/plugins/image-workbench/http/agent/events/:turnId
+GET  /api/v1/plugins/image-workbench/http/template-media/:id
 ```
+
+### 模板市场
+
+- `templateMarketUrl`（设置 → 图像生成默认参数 → 模板市场地址）：模板清单 `index.json` 的地址；
+  支持 jsDelivr / raw.githubusercontent / GitHub 仓库页 URL（会自动转成 jsDelivr 地址）。
+  默认 `https://cdn.jsdelivr.net/gh/donggua-zen/image-prompt-templates@main/index.json`。
+- `list_templates({ refresh })`：拉取清单（1 天缓存；`refresh` 强制刷新；拉取失败回退旧缓存并带 `stale`/`error`），
+  返回 `{ templates, source, fetchedAt, stale, error }`。
+- `template-media/:id`：模板示例图（本地缓存优先，缺失时按清单里的 `image` 地址下载并缓存）。
+- 占位 DSL：`{@refpicN}` 参考图槽位（使用时替换成「参考图N」），`{@name}` 文本变量（用输入值替换）。
 
 `start_generation` 立即返回 jobId，避免宿主 `host.call` 的 60 秒 axios 超时；进度通过 SSE 推送，前端同时保留轮询兜底。
 
@@ -115,6 +127,8 @@ GET  /api/v1/plugins/image-workbench/http/agent/events/:turnId
   jobs.json
   rounds.json
   agent.json
+  template-market/index.json           模板清单缓存
+  template-market/images/<id>.webp     模板示例图缓存
 ```
 
 图库图片通过带鉴权的自定义路由提供，`<img>` 同源请求自动携带宿主会话 Cookie。

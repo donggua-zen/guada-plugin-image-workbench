@@ -4,6 +4,10 @@
       <p>{{ round.prompt }}</p>
       <div class="round-meta">
         <span>{{ round.model || "未知模型" }}</span>
+        <template v-if="round.operation === 'inpaint'">
+          <span class="sep">|</span>
+          <span class="inpaint-meta">局部重绘</span>
+        </template>
         <span class="sep">|</span>
         <span>{{ sizeLabel }}</span>
         <span class="sep">|</span>
@@ -13,20 +17,8 @@
       </div>
     </div>
 
-    <div v-if="isActive" class="round-images" :data-count="placeholderCount" :data-portrait="isPortrait ? 'true' : 'false'">
-      <div
-        v-for="index in placeholderCount"
-        :key="index"
-        class="tile aurora-tile"
-        :style="ratioStyle"
-      >
-        <div class="aurora-blob aurora-a"></div>
-        <div class="aurora-blob aurora-b"></div>
-      </div>
-    </div>
-
-    <div v-else-if="displayTiles.length" class="round-images" :data-count="displayCount" :data-portrait="isPortrait ? 'true' : 'false'">
-      <template v-for="(tile, tileIndex) in displayTiles" :key="tile.kind === 'image' ? tile.item.id : `failure-${tile.batch.index}-${tile.slot}`">
+    <div v-if="displayTiles.length" class="round-images" :data-count="displayCount" :data-portrait="isPortrait ? 'true' : 'false'">
+      <template v-for="tile in displayTiles" :key="tileKey(tile)">
         <div
           v-if="tile.kind === 'image'"
           class="tile"
@@ -37,12 +29,15 @@
             :alt="tile.item.prompt || '生成图片'"
             loading="lazy"
             @click="emit('open-image', round, tile.index)"
-            @load="advanceLoadQueue(tile.index, true)"
-            @error="advanceLoadQueue(tile.index, false)"
+            @load="advanceLoadQueue(tile.item.id, true)"
+            @error="advanceLoadQueue(tile.item.id, false)"
           />
           <div class="tile-actions">
             <span class="tile-size">{{ dimensionsLabel(tile.item) }}</span>
             <span class="tile-buttons">
+              <button type="button" class="tile-btn" aria-label="局部重绘" title="局部重绘" @click="emit('inpaint', round, tile.index)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 3.5 6 6L9 21H3v-6L14.5 3.5Z"></path><path d="m13 5 6 6"></path></svg>
+              </button>
               <button type="button" class="tile-btn" aria-label="查看大图" @click="emit('open-image', round, tile.index)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"></path><path d="M9 21H3v-6"></path><path d="M21 3l-7 7"></path><path d="M3 21l7-7"></path></svg>
               </button>
@@ -52,17 +47,37 @@
             </span>
           </div>
         </div>
-        <div v-else class="tile batch-failed-tile" :style="ratioStyle" :data-batch-index="tile.batch.index">
-          <div class="batch-failed-content">
+        <div v-else-if="tile.kind === 'failure'" class="tile batch-failed-tile" :style="ratioStyle" :data-batch-index="tile.batch.index">
+          <div class="batch-failed-content" :class="{ 'has-retry': tile.slot === 0 }">
             <svg class="batch-failed-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2z"></path>
               <path d="M12 9v4"></path>
               <path d="M12 17h.01"></path>
             </svg>
             <strong>第 {{ tile.batch.index + 1 }} 批失败</strong>
-            <span>{{ tile.batch.error || "生成失败" }}</span>
+            <span :title="tile.batch.error || '生成失败'">{{ tile.batch.error || "生成失败" }}</span>
             <small>请求 {{ tile.batch.requested }} 张</small>
+            <GdButton
+              v-if="tile.slot === 0"
+              class="batch-retry"
+              type="primary"
+              size="tiny"
+              plain
+              @click.stop="emit('retry-batch', round, tile.batch)"
+            >
+              <span class="batch-retry-label">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 11a8 8 0 1 1-2.3-5.7"></path>
+                  <path d="M20 4v7h-7"></path>
+                </svg>
+                重试
+              </span>
+            </GdButton>
           </div>
+        </div>
+        <div v-else class="tile aurora-tile" :style="ratioStyle">
+          <div class="aurora-blob aurora-a"></div>
+          <div class="aurora-blob aurora-b"></div>
         </div>
       </template>
     </div>
@@ -138,6 +153,8 @@ const emit = defineEmits<{
   reuse: [round: GenerationRound];
   retry: [round: GenerationRound];
   "open-image": [round: GenerationRound, index: number];
+  inpaint: [round: GenerationRound, index: number];
+  "retry-batch": [round: GenerationRound, batch: RoundBatch];
   download: [item: GalleryItem];
   cancel: [round: GenerationRound];
   copy: [round: GenerationRound];
@@ -188,16 +205,29 @@ const statusLabel = computed(() => statusLabels[props.round.status] || "");
 
 type DisplayTile =
   | { kind: "image"; item: GalleryItem; index: number }
-  | { kind: "failure"; batch: RoundBatch; slot: number };
+  | { kind: "failure"; batch: RoundBatch; slot: number }
+  | { kind: "pending"; key: string };
+
+function tileKey(tile: DisplayTile): string {
+  if (tile.kind === "image") return tile.item.id;
+  if (tile.kind === "failure") return `failure-${tile.batch.index}-${tile.slot}`;
+  return tile.key;
+}
 
 const displayTiles = computed<DisplayTile[]>(() => {
   const batches = props.round.batches || [];
   if (!batches.length) {
-    return props.round.images.map((item, index) => ({
+    const tiles: DisplayTile[] = props.round.images.map((item, index) => ({
       kind: "image" as const,
       item,
       index,
     }));
+    if (isActive.value) {
+      for (let index = tiles.length; index < placeholderCount.value; index += 1) {
+        tiles.push({ kind: "pending", key: `pending-fallback-${index}` });
+      }
+    }
+    return tiles;
   }
   const byId = new Map(props.round.images.map((item, index) => [item.id, { item, index }]));
   const used = new Set<string>();
@@ -212,6 +242,16 @@ const displayTiles = computed<DisplayTile[]>(() => {
     if (["failed", "interrupted"].includes(batch.status)) {
       for (let slot = 0; slot < Math.max(0, batch.requested); slot += 1) {
         tiles.push({ kind: "failure", batch, slot });
+      }
+    } else if (
+      isActive.value &&
+      ["queued", "running"].includes(batch.status)
+    ) {
+      for (let slot = 0; slot < Math.max(0, batch.requested); slot += 1) {
+        tiles.push({
+          kind: "pending",
+          key: `pending-${batch.index}-${slot}`,
+        });
       }
     }
   }
@@ -231,7 +271,9 @@ const menuOpen = ref(false);
 const moreRoot = ref<HTMLElement | null>(null);
 const TRANSPARENT_PIXEL =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
-const loadFrom = ref(0);
+const loadedImageIds = ref<Set<string>>(new Set());
+const loadQueue = ref<string[]>([]);
+const currentLoadingId = computed(() => loadQueue.value[0] || "");
 
 const imageKey = computed(() =>
   props.round.images.map((item) => item.id).join("|"),
@@ -240,24 +282,45 @@ const imageKey = computed(() =>
 watch(
   imageKey,
   () => {
-    loadFrom.value = props.round.images.length - 1;
+    const ids = props.round.images.map((item) => item.id);
+    const idSet = new Set(ids);
+    const loaded = new Set(
+      [...loadedImageIds.value].filter((id) => idSet.has(id)),
+    );
+    loadedImageIds.value = loaded;
+    const existingQueue = loadQueue.value.filter(
+      (id) => idSet.has(id) && !loaded.has(id),
+    );
+    const queued = new Set(existingQueue);
+    const newIds = ids.filter((id) => !loaded.has(id) && !queued.has(id));
+    // 新图片优先加载；已加载图片不因新增批次而重新变回透明占位。
+    loadQueue.value = [...newIds.slice().reverse(), ...existingQueue];
   },
   { immediate: true },
 );
 
 function imageSrc(index: number): string {
-  if (index < loadFrom.value) return TRANSPARENT_PIXEL;
-  return resolveImage(props.round.images[index]);
+  const item = props.round.images[index];
+  if (!item) return TRANSPARENT_PIXEL;
+  if (loadedImageIds.value.has(item.id) || currentLoadingId.value === item.id) {
+    return resolveImage(item);
+  }
+  return TRANSPARENT_PIXEL;
 }
 
 function resolveImage(item: GalleryItem | undefined): string {
   return item ? props.resolveUrl(item.id) : TRANSPARENT_PIXEL;
 }
 
-function advanceLoadQueue(index: number, loaded: boolean) {
-  if (index !== loadFrom.value) return;
-  if (loaded) emit("image-load");
-  loadFrom.value = index > 0 ? index - 1 : -1;
+function advanceLoadQueue(id: string, loaded: boolean) {
+  if (loadQueue.value[0] !== id) return;
+  if (loaded) {
+    const next = new Set(loadedImageIds.value);
+    next.add(id);
+    loadedImageIds.value = next;
+    emit("image-load");
+  }
+  loadQueue.value = loadQueue.value.slice(1);
 }
 
 const sizeLabel = computed(() => String(props.round.size || "").replace(/[xX]/g, "×"));

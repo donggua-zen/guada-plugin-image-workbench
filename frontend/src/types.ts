@@ -10,6 +10,7 @@ export interface GalleryItem {
   model: string;
   provider: string;
   mode: "text" | "image";
+  operation?: "inpaint" | "";
   size: string;
   ratio: string;
   seed: number | null;
@@ -77,6 +78,7 @@ export interface PublicConfig {
   i2iTransport: "auto" | "edits" | "generations-image";
   maxConcurrency: number;
   batchSize: number;
+  templateMarketUrl: string;
 }
 
 export interface Capabilities {
@@ -148,6 +150,7 @@ export interface SettingsConfig {
   i2iTransport: "auto" | "edits" | "generations-image";
   maxConcurrency: number;
   batchSize: number;
+  templateMarketUrl: string;
 }
 
 export interface SaveSettingsPayload {
@@ -164,6 +167,7 @@ export interface SaveSettingsPayload {
     i2iTransport: "auto" | "edits" | "generations-image";
     maxConcurrency: number;
     batchSize: number;
+    templateMarketUrl: string;
   };
 }
 
@@ -211,6 +215,8 @@ export interface GenerationRound {
   prompt: string;
   negativePrompt: string;
   mode: "text" | "image";
+  operation?: "inpaint" | "";
+  sourceImageId?: string | null;
   providerConfigId: string;
   model: string;
   ratio: string;
@@ -403,6 +409,36 @@ export interface ReferenceImage {
   mediaType?: string;
   width?: number | null;
   height?: number | null;
+}
+
+/** 模板市场（来自远程 index.json） */
+export interface TemplateVariable {
+  name: string;
+  default: string;
+}
+
+export interface TemplateItem {
+  id: string;
+  title_zh: string;
+  title_en: string;
+  prompt: string;
+  image: string;
+  recommended_model: string;
+  ref_count: number;
+  variables: TemplateVariable[];
+  license: string;
+  attribution_required: boolean;
+  source_url: string;
+}
+
+export interface TemplateIndex {
+  templates: TemplateItem[];
+  source: string;
+  fetchedAt: number | null;
+  stale: boolean;
+  error: string | null;
+  updatedAt?: string;
+  requestedUrl?: string;
 }
 
 export interface PluginHost {

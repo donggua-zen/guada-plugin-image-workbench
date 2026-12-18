@@ -82,6 +82,8 @@
                       @retry="retryRound"
                       @copy="copyRoundPrompt"
                       @open-image="openRoundImage"
+                      @inpaint="openInpaint"
+                      @retry-batch="retryBatch"
                       @download="downloadItem"
                       @cancel="cancelGeneration"
                       @more="showToast('更多操作（UI 演示）', 'info')"
@@ -432,8 +434,15 @@
           @load-more="loadGallery(false)"
         />
 
+        <TemplateMarketView
+          v-else-if="view === 'templates'"
+          :api="api"
+          :max-references="maxReferences"
+          @use="applyMarketTemplate"
+        />
+
         <SettingsView
-          v-else
+          v-else-if="view === 'settings'"
           :config="config"
           :build-info="buildInfo"
           :capabilities="capabilities"
@@ -458,6 +467,15 @@
 
     <WorkbenchToast :message="toastState.message" :type="toastState.type" />
     <GdImageViewer v-model:visible="viewerVisible" :urls="viewerUrls" :initial-index="viewerIndex" />
+    <InpaintEditor
+      :visible="inpaintOpen"
+      :image-url="inpaintImage ? mediaUrl(inpaintImage.id) : ''"
+      :image-width="inpaintImage?.width ?? null"
+      :image-height="inpaintImage?.height ?? null"
+      :busy="inpaintBusy"
+      @update:visible="(value) => (inpaintOpen = value)"
+      @submit="submitInpaint"
+    />
     <GdDialog
       v-model="confirmOpen"
       :title="confirmTitle"
@@ -486,6 +504,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Add20Regular,
+  Apps20Regular,
   ArrowDown20Regular,
   ArrowSync20Regular,
   ArrowUp20Regular,
@@ -505,8 +524,10 @@ import {
 } from "@vicons/fluent";
 import GalleryView from "./components/GalleryView.vue";
 import RoundCard from "./components/RoundCard.vue";
+import InpaintEditor from "./components/InpaintEditor.vue";
 import AgentThread from "./components/AgentThread.vue";
 import SettingsView from "./components/SettingsView.vue";
+import TemplateMarketView from "./components/TemplateMarketView.vue";
 import WorkbenchToast from "./components/WorkbenchToast.vue";
 import { preparePromptImages } from "./utils/promptImage";
 import { createApi } from "./api";
@@ -527,6 +548,7 @@ import type {
   ProviderOption,
   PublicConfig,
   ReferenceImage,
+  RoundBatch,
   RoundEvent,
   SaveSettingsPayload,
   SettingsConfig,
@@ -551,14 +573,14 @@ const AGENT_DEV_MODE = (() => {
 const ROUND_RENDER_LIMIT = 20;
 const FOLLOW_THRESHOLD = 280;
 
-type WorkbenchView = "create" | "gallery" | "settings";
+type WorkbenchView = "create" | "gallery" | "templates" | "settings";
 type CreationType = "image" | "agent";
 const viewStorageKey = `${props.pluginId || "image-workbench"}:view`;
 const typeStorageKey = `${props.pluginId || "image-workbench"}:type`;
 function initialView(): WorkbenchView {
   if (typeof window === "undefined") return "create";
   const stored = window.localStorage.getItem(viewStorageKey);
-  return stored === "gallery" || stored === "settings" ? stored : "create";
+  return stored === "gallery" || stored === "templates" || stored === "settings" ? stored : "create";
 }
 function initialCreationType(): CreationType {
   if (typeof window === "undefined" || !AGENT_DEV_MODE) return "image";
@@ -668,6 +690,11 @@ const viewerVisible = ref(false);
 const viewerIndex = ref(0);
 const viewerUrls = ref<string[]>([]);
 
+const inpaintOpen = ref(false);
+const inpaintBusy = ref(false);
+const inpaintImage = ref<GalleryItem | null>(null);
+const retryingBatches = ref<Set<string>>(new Set());
+
 const confirmOpen = ref(false);
 const confirmTitle = ref("");
 const confirmMessage = ref("");
@@ -757,6 +784,7 @@ const bootstrapError = ref("");
 const tabs = computed(() => [
   { name: "create", label: "创作工作台", icon: Wand20Regular },
   { name: "gallery", label: "我的图库", icon: ImageMultiple20Regular },
+  { name: "templates", label: "模板市场", icon: Apps20Regular },
   { name: "settings", label: "设置", icon: Settings20Regular },
 ]);
 
@@ -1032,7 +1060,7 @@ const inspiration =
   "一座漂浮在湖面上的梦中花园，奶油色的建筑与粉色拱门，柔软的绿植，远处的落日，宁静又充满想象力。微缩景观，柔和光线，细腻的插画质感。";
 
 function setView(value: string) {
-  if (value === "gallery" || value === "settings" || value === "create") {
+  if (value === "gallery" || value === "templates" || value === "settings" || value === "create") {
     view.value = value;
     try {
       window.localStorage.setItem(viewStorageKey, value);
@@ -1650,6 +1678,57 @@ function openRoundImage(round: GenerationRound, index: number) {
   viewerUrls.value = round.images.map((item) => mediaUrl(item.id));
   viewerIndex.value = Math.max(0, Math.min(index, round.images.length - 1));
   viewerVisible.value = true;
+}
+
+function openInpaint(round: GenerationRound, index: number) {
+  if (inpaintBusy.value) return;
+  const image = round.images[Math.max(0, Math.min(index, round.images.length - 1))];
+  if (!image) return;
+  inpaintImage.value = image;
+  inpaintOpen.value = true;
+}
+
+async function retryBatch(round: GenerationRound, batch: RoundBatch) {
+  if (!["failed", "interrupted"].includes(batch.status)) return;
+  const key = `${round.id}:${batch.index}`;
+  if (retryingBatches.value.has(key)) return;
+  const pending = new Set(retryingBatches.value);
+  pending.add(key);
+  retryingBatches.value = pending;
+  try {
+    const result = await api.retryBatch(round.id, batch.index);
+    if (result.round) applyRoundSnapshot(result.round);
+    connectRoundEvents();
+    void nextTick(() => scrollToLatest(true));
+  } catch (error: any) {
+    showToast(error?.message || "重试失败", "error");
+  } finally {
+    const next = new Set(retryingBatches.value);
+    next.delete(key);
+    retryingBatches.value = next;
+  }
+}
+
+async function submitInpaint(payload: { maskDataUrl: string; prompt: string }) {
+  const image = inpaintImage.value;
+  if (!image || inpaintBusy.value) return;
+  inpaintBusy.value = true;
+  try {
+    const result = await api.startInpaint({
+      sourceImageId: image.id,
+      maskDataUrl: payload.maskDataUrl,
+      prompt: payload.prompt,
+      imageModelId: model.value || undefined,
+    });
+    inpaintOpen.value = false;
+    applyRoundSnapshot(result.round);
+    connectRoundEvents();
+    void nextTick(() => scrollToLatest(true));
+  } catch (error: any) {
+    showToast(error?.message || "局部重绘失败", "error");
+  } finally {
+    inpaintBusy.value = false;
+  }
 }
 
 async function deleteRound(round: GenerationRound) {
@@ -2388,6 +2467,37 @@ async function copyRoundPrompt(round: GenerationRound) {
 function applyTemplate(value: string) {
   prompt.value = value;
   showToast("已填入示例描述", "success");
+}
+
+/** 模板市场「使用此模板」：填 prompt、挂参考图、切回创作工作台 */
+function applyMarketTemplate(payload: {
+  prompt: string;
+  references: ReferenceImage[];
+  title: string;
+}) {
+  const text = String(payload?.prompt || "").trim();
+  if (!text) {
+    showToast("模板提示词为空", "error");
+    return;
+  }
+  const clipped = text.length > 8000;
+  prompt.value = clipped ? text.slice(0, 8000) : text;
+
+  let list = Array.isArray(payload?.references) ? payload.references.filter(Boolean) : [];
+  const limit = maxReferences.value || 0;
+  if (limit > 0 && list.length > limit) {
+    list = list.slice(0, limit);
+    showToast(`当前模型最多支持 ${limit} 张参考图，已截断`, "info");
+  }
+  references.value = list;
+
+  setView("create");
+  showToast(
+    clipped
+      ? `已应用模板「${payload.title}」（提示词超过 8000 字已截断）`
+      : `已应用模板「${payload.title}」`,
+    "success",
+  );
 }
 
 function defaultModelTarget(): ImageModelTarget {

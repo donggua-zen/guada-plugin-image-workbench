@@ -141,6 +141,7 @@ const bootstrapPayload = {
     i2iTransport: "auto",
     maxConcurrency: 4,
     batchSize: 1,
+    templateMarketUrl: "https://cdn.jsdelivr.net/gh/test/image-prompt-templates@main/index.json",
   },
   capabilities: {
     modes: ["text", "image"],
@@ -343,6 +344,33 @@ win.__GuaDaShared__ = {
       if (method === "list_gallery") {
         return { items: [], total: 0, offset: 0, limit: 24, nextOffset: null };
       }
+      if (method === "list_templates") {
+        return {
+          templates: [
+            {
+              id: "tpl-smoke-1",
+              title_zh: "示例模板",
+              title_en: "Smoke Template",
+              prompt: "画一张 {@refpic1} 的海报，主题是 {@topic}",
+              image: "images/tpl-smoke-1.webp",
+              recommended_model: "GPT Image 2",
+              ref_count: 1,
+              variables: [{ name: "topic", default: "极简风" }],
+              license: "CC0-1.0",
+              attribution_required: false,
+              source_url: "",
+            },
+          ],
+          source: bootstrapPayload.config.templateMarketUrl,
+          fetchedAt: Date.now(),
+          stale: false,
+          error: null,
+        };
+      }
+      if (method === "retry_batch") {
+        retryCalls.push(_args);
+        return retryResponse;
+      }
       if (method === "list_prompt_models") {
         return {
           models: [
@@ -421,6 +449,8 @@ win.__GuaDaShared__ = {
 let registered = null;
 let submittedGeneration = null;
 let startCallCount = 0;
+let retryResponse = null;
+const retryCalls = [];
 win.__GuaDaModuleLoader__ = {
   register(id, exports) {
     if (id !== "image-workbench:ImageWorkbench") throw new Error(`unexpected id ${id}`);
@@ -637,6 +667,52 @@ if (!(partialCard.textContent || "").includes("第 2 批失败")) {
 }
 if (!(partialCard.textContent || "").includes("上游批次失败")) {
   throw new Error("failed batch reason did not render");
+}
+const retryButton = partialCard.querySelector(".batch-retry");
+if (!retryButton || (retryButton.textContent || "").trim() !== "重试") {
+  throw new Error("failed batch should render a retry button");
+}
+if (partialCard.querySelectorAll(".batch-retry").length !== 1) {
+  throw new Error("retry button should render once per failed batch");
+}
+const retriedRound = {
+  ...partialRound,
+  status: "queued",
+  message: "排队中",
+  error: null,
+  finishedAt: null,
+  batches: partialRound.batches.map((batch) =>
+    batch.index === 1
+      ? { ...batch, status: "queued", imageIds: [], error: null, startedAt: null, finishedAt: null }
+      : batch,
+  ),
+};
+retryResponse = {
+  jobId: "job-retry",
+  job: null,
+  jobIds: ["job-retry"],
+  jobs: [],
+  roundId: partialRound.id,
+  round: retriedRound,
+};
+retryButton.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 30));
+if (retryCalls.length !== 1) {
+  throw new Error(`retry button should call retry_batch once, got ${retryCalls.length}`);
+}
+if (retryCalls[0]?.roundId !== partialRound.id || retryCalls[0]?.batchIndex !== 1) {
+  throw new Error(`retry_batch args mismatch: ${JSON.stringify(retryCalls[0])}`);
+}
+const retryCard = root.querySelector('[data-round-status="queued"]');
+if (!retryCard) throw new Error("retried round should switch back to queued");
+if (retryCard.querySelector(".batch-failed-tile")) {
+  throw new Error("retried batch should replace failure placeholders with pending tiles");
+}
+if (retryCard.querySelectorAll(".aurora-tile").length !== 2) {
+  throw new Error("retried batch should show requested pending tiles in place");
+}
+if (retryCard.querySelectorAll(".round-images .tile").length !== 4) {
+  throw new Error("completed images should stay while retried batch is pending");
 }
 
 editorHandler.paste("第二次并发提交");

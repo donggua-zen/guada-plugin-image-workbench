@@ -194,6 +194,17 @@
                   <GdInputNumber v-model="draft.compression" :min="0" :max="100" aria-label="默认压缩率" />
                   <small>仅 jpeg / webp 生效。</small>
                 </div>
+                <div class="wb-settings-field wb-settings-wide">
+                  <label>模板市场地址</label>
+                  <GdInput
+                    v-model="workflow.templateMarketUrl"
+                    placeholder="https://cdn.jsdelivr.net/gh/<owner>/<repo>@main/index.json"
+                    aria-label="模板市场地址"
+                  />
+                  <small>
+                    模板清单（index.json）的地址：支持 jsDelivr / raw.githubusercontent / GitHub 仓库页地址；留空恢复默认。
+                  </small>
+                </div>
               </div>
               <div v-if="supportsSeed" class="wb-settings-toggle">
                 <div>
@@ -646,6 +657,7 @@ const workflow = reactive({
   i2iTransport: props.settings?.i2iTransport || "auto",
   maxConcurrency: Number(props.settings?.maxConcurrency) || 4,
   batchSize: Number(props.settings?.batchSize) || 1,
+  templateMarketUrl: props.settings?.templateMarketUrl || "",
 });
 const chatTool = reactive({
   enabled: props.settings?.chatToolEnabled === true,
@@ -691,6 +703,7 @@ function syncFromSettings() {
   workflow.i2iTransport = props.settings?.i2iTransport || "auto";
   workflow.maxConcurrency = Number(props.settings?.maxConcurrency) || 4;
   workflow.batchSize = Number(props.settings?.batchSize) || 1;
+  workflow.templateMarketUrl = props.settings?.templateMarketUrl || "";
   chatTool.enabled = props.settings?.chatToolEnabled === true;
   chatTool.modelId = props.settings?.chatToolModelId || "";
   chatTool.prompt = props.settings?.chatToolPrompt || DEFAULT_CHAT_TOOL_PROMPT;
@@ -1166,6 +1179,7 @@ function resetDraft() {
       i2iTransport: string;
       maxConcurrency: number;
       batchSize: number;
+      templateMarketUrl: string;
     };
     chatTool: { enabled: boolean; modelId: string; prompt: string };
   };
@@ -1239,6 +1253,7 @@ function save() {
       i2iTransport: workflow.i2iTransport as SettingsConfig["i2iTransport"],
       maxConcurrency: Math.max(1, Math.min(16, Number(workflow.maxConcurrency) || 4)),
       batchSize: Math.max(1, Math.min(maxCount.value, Number(workflow.batchSize) || 1)),
+      templateMarketUrl: workflow.templateMarketUrl.trim(),
     },
   };
   saved.value = snapshot();

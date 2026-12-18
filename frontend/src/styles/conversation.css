@@ -68,7 +68,7 @@
   flex-direction: column;
   width: min(1040px, calc(100% - 40px));
   margin: 0 auto;
-  min-height: 190px;
+  min-height: 120px;
   height: auto;
   border: 1px solid var(--c-border);
   border-radius: 24px;
@@ -83,7 +83,7 @@
 .prompt {
   position: relative;
   flex: none;
-  min-height: 140px;
+  min-height: 70px;
   margin: 0 20px;
   padding: 16px 0 6px;
   font-size: 15px;
@@ -92,7 +92,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow-y: auto;
-  max-height: 40dvh;
+  max-height: 140px;
   outline: none;
   cursor: text;
   caret-color: var(--c-text);
@@ -846,6 +846,11 @@
   color: var(--c-text-3);
 }
 
+.round-meta .inpaint-meta {
+  color: var(--gd-color-primary, var(--c-accent, #e45c91));
+  font-weight: 500;
+}
+
 .round-images {
   margin-top: 10px;
   display: grid;
@@ -1022,7 +1027,7 @@
   font-weight: 500;
 }
 
-.batch-failed-content span {
+.batch-failed-content > span {
   display: -webkit-box;
   overflow: hidden;
   color: var(--c-text-3);
@@ -1039,11 +1044,50 @@
   line-height: 14px;
 }
 
+.batch-failed-content.has-retry {
+  gap: 3px;
+}
+
+.batch-failed-content.has-retry > span {
+  -webkit-line-clamp: 3;
+}
+
+.batch-failed-content.has-retry .batch-failed-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.batch-failed-content.has-retry small {
+  line-height: 12px;
+}
+
+.batch-failed-content.has-retry .batch-retry {
+  margin-top: 4px;
+}
+
 .batch-failed-icon {
   width: 22px;
   height: 22px;
   color: var(--gd-color-danger, #c44455);
   opacity: 0.8;
+}
+
+.batch-retry {
+  margin-top: 8px;
+}
+
+/* 图标+文字放在默认插槽里，避免 GdButton 对纯文字做 text-box-trim 裁掉汉字。 */
+.batch-retry-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 18px;
+}
+
+.batch-retry-label svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
 }
 
 .round-status-error {

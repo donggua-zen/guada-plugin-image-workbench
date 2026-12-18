@@ -14,6 +14,7 @@ import type {
   RoundPage,
   SaveSettingsPayload,
   SettingsConfig,
+  TemplateIndex,
   UploadResult,
 } from "./types";
 
@@ -89,6 +90,29 @@ export function createApi(pluginId: string, host?: PluginHost | null) {
         roundId: string;
         round: GenerationRound;
       }>("start_generation", args),
+    startInpaint: (args: {
+      sourceImageId: string;
+      maskDataUrl: string;
+      prompt?: string;
+      imageModelId?: string;
+    }) =>
+      call<{
+        jobId: string;
+        job: JobSnapshot | null;
+        jobIds: string[];
+        jobs: JobSnapshot[];
+        roundId: string;
+        round: GenerationRound;
+      }>("start_inpaint", args),
+    retryBatch: (roundId: string, batchIndex: number) =>
+      call<{
+        jobId: string;
+        job: JobSnapshot | null;
+        jobIds: string[];
+        jobs: JobSnapshot[];
+        roundId: string;
+        round: GenerationRound;
+      }>("retry_batch", { roundId, batchIndex }),
     listRounds: (args: { limit?: number } = {}) => call<RoundPage>("list_rounds", args),
     deleteRound: (id: string, deleteImages = false) =>
       call<{
@@ -131,6 +155,9 @@ export function createApi(pluginId: string, host?: PluginHost | null) {
       call<Preferences>("save_preferences", values),
     getSettings: () =>
       call<{ settings: SettingsConfig; providers: ProviderOption[] }>("get_settings"),
+    listTemplates: (args: { refresh?: boolean } = {}) =>
+      call<TemplateIndex>("list_templates", args),
+    templateImageUrl: (id: string) => url(`template-media/${encodeURIComponent(id)}`),
     saveSettings: (payload: SaveSettingsPayload) =>
       call<{
         config: BootstrapPayload["config"];

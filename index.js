@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { randomUUID } = require("node:crypto");
 const { ImageStore, writeJsonAtomic } = require("./lib/store");
+const { readImageSize } = require("./lib/image-meta");
 const { JobManager } = require("./lib/jobs");
 const { RoundStore } = require("./lib/rounds");
 const { AgentStore } = require("./lib/agent");
@@ -11,6 +12,7 @@ const { AgentRunner } = require("./lib/agent-runner");
 const { ImageGenError, capabilities, generate, listModels, testConnection } = require("./lib/providers/openai-images");
 const { getUpload } = require("./lib/uploads");
 const { registerRoutes } = require("./lib/routes");
+const templatesLib = require("./lib/templates");
 const { createBatchPlan } = require("./lib/batches");
 const {
   clampInt,
@@ -89,6 +91,25 @@ function abortError() {
   return error;
 }
 
+const MAX_MASK_BYTES = 16 * 1024 * 1024;
+
+/** 解析前端 canvas 导出的 PNG 蒙版（data:image/png;base64,...）。 */
+function parseMaskDataUrl(value) {
+  const text = String(value || "").trim();
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i.exec(text);
+  if (!match) throw new Error("蒙版数据格式不正确");
+  const mediaType = match[1].toLowerCase();
+  if (mediaType !== "image/png") {
+    throw new Error("蒙版必须是 PNG 图片");
+  }
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ""), "base64");
+  if (!buffer.length) throw new Error("蒙版数据为空");
+  if (buffer.length > MAX_MASK_BYTES) {
+    throw new Error(`蒙版过大（上限 ${Math.round(MAX_MASK_BYTES / 1024 / 1024)}MB）`);
+  }
+  return { buffer, mediaType };
+}
+
 /**
  * 图片创作工作台插件。
  *
@@ -148,6 +169,8 @@ class ImageWorkbenchPlugin {
       get_gallery_item: (args) => this.getGalleryItem(args),
       delete_gallery_item: (args) => this.deleteGalleryItem(args),
       start_generation: (args) => this.startGeneration(args),
+      start_inpaint: (args) => this.startInpaint(args),
+      retry_batch: (args) => this.retryBatch(args),
       list_rounds: (args) => this.listRounds(args),
       delete_round: (args) => this.deleteRound(args),
       get_agent_thread: () => this.getAgentThread(),
@@ -165,6 +188,7 @@ class ImageWorkbenchPlugin {
       enhance_prompt: (args) => this.enhancePrompt(args),
       get_preferences: () => this.getPreferences(),
       save_preferences: (args) => this.savePreferences(args),
+      list_templates: (args) => this.listTemplates(args),
     });
 
     registerRoutes(
@@ -596,6 +620,7 @@ class ImageWorkbenchPlugin {
       i2iTransport: cfg.i2iTransport,
       maxConcurrency: cfg.maxConcurrency,
       batchSize: cfg.batchSize,
+      templateMarketUrl: cfg.templateMarketUrl,
     };
   }
 
@@ -736,6 +761,10 @@ class ImageWorkbenchPlugin {
       source.batchSize !== undefined
         ? clampInt(source.batchSize, before.batchSize, MIN_BATCH_SIZE, MAX_BATCH_SIZE)
         : before.batchSize;
+    const templateMarketUrl =
+      source.templateMarketUrl !== undefined
+        ? String(source.templateMarketUrl || "").trim()
+        : before.templateMarketUrl;
     const chatToolEnabled =
       source.chatToolEnabled !== undefined
         ? source.chatToolEnabled === true
@@ -785,6 +814,7 @@ class ImageWorkbenchPlugin {
       i2iTransport,
       maxConcurrency,
       batchSize,
+      templateMarketUrl,
     };
     for (const [key, value] of Object.entries(values)) {
       await this.ctx.storage.setValue(key, value);
@@ -841,6 +871,82 @@ class ImageWorkbenchPlugin {
     });
   }
 
+  /**
+   * 模板市场清单：优先本地缓存（1 天内），refresh=true 强制拉取；
+   * 拉取失败回退旧缓存并带 stale/error 标识。
+   */
+  async listTemplates(args = {}) {
+    await this.ensureReady();
+    const cfg = await this.readConfig();
+    const requestedUrl = cfg.templateMarketUrl;
+    const refresh = args && args.refresh === true;
+    const cached = await templatesLib.readTemplateCache(this.dataDir);
+    const cachedSameSource =
+      cached && (cached.requestedUrl || cached.source) === requestedUrl;
+
+    if (!refresh && cached && cachedSameSource && templatesLib.isCacheFresh(cached)) {
+      return { ...cached, stale: false, error: null };
+    }
+
+    try {
+      const fresh = await templatesLib.fetchTemplateIndex(requestedUrl);
+      const snapshot = {
+        ...fresh,
+        requestedUrl,
+        fetchedAt: Date.now(),
+      };
+      await templatesLib.writeTemplateCache(this.dataDir, snapshot);
+      return { ...snapshot, stale: false, error: null };
+    } catch (error) {
+      const message = error?.message ? String(error.message) : String(error);
+      if (cached) {
+        return {
+          ...cached,
+          stale: true,
+          error: `拉取失败，使用本地缓存（${message}）`,
+        };
+      }
+      return {
+        templates: [],
+        source: requestedUrl,
+        fetchedAt: null,
+        stale: true,
+        error: `拉取模板市场失败：${message}`,
+      };
+    }
+  }
+
+  /**
+   * 模板图片：先本地缓存，没有就按清单里的 image 地址下载并缓存。
+   * @returns {Promise<{filePath:string, mime:string, size?:number}>}
+   */
+  async resolveTemplateImageFile(id) {
+    await this.ensureReady();
+    const safeId = String(id || "");
+    if (!templatesLib.ID_PATTERN.test(safeId)) {
+      throw new templatesLib.TemplateError("非法模板 ID");
+    }
+    const local = await templatesLib.getTemplateImage(this.dataDir, safeId);
+    if (local) return local;
+
+    let snapshot = await templatesLib.readTemplateCache(this.dataDir);
+    let tpl = templatesLib.findTemplate(snapshot, safeId);
+    if (!tpl) {
+      const listed = await this.listTemplates({});
+      snapshot = listed;
+      tpl = templatesLib.findTemplate(listed, safeId);
+    }
+    if (!tpl || !tpl.image) {
+      throw new templatesLib.TemplateError("模板不存在或没有图片");
+    }
+    const saved = await templatesLib.downloadTemplateImage(
+      this.dataDir,
+      safeId,
+      tpl.image,
+    );
+    return { filePath: saved.filePath, mime: saved.mime, size: saved.bytes };
+  }
+
   async getGalleryItem(args = {}) {
     await this.ensureReady();
     const item = this.store.get(args.id);
@@ -895,6 +1001,15 @@ class ImageWorkbenchPlugin {
     const deleteImages = args.deleteImages === true;
     const imageIds = Array.isArray(round.imageIds) ? [...new Set(round.imageIds)] : [];
     await this.rounds.remove(round.id);
+    if (round.maskFile) {
+      try {
+        await fs.promises.unlink(
+          path.join(this.dataDir, "inpaint-masks", path.basename(round.maskFile)),
+        );
+      } catch {
+        // 蒙版文件可能已不存在，不阻断轮次删除
+      }
+    }
     const deletedImageIds = [];
     if (deleteImages) {
       for (const imageId of imageIds) {
@@ -1011,11 +1126,9 @@ class ImageWorkbenchPlugin {
     return this.jobs.cancel(args.jobId, "用户取消");
   }
 
-  async startGeneration(args = {}) {
-    await this.ensureReady();
+  async resolveImageTarget(requestedId = "") {
     const cfg = await this.readConfig();
     const prefs = this.getPreferencesSync();
-    const requestedId = String(args.imageModelId || "").trim();
     const imageModel = requestedId
       ? this.resolveImageModel(cfg, requestedId)
       : (cfg.imageModels || []).find((entry) => entry.id === prefs.imageModelId) ||
@@ -1030,8 +1143,21 @@ class ImageWorkbenchPlugin {
     if (!imageProvider) {
       throw new Error("所选模型所属供应商已不存在，请到设置中重新选择。");
     }
-    const transport = resolveTransport(this.ctx, imageProvider);
-    const caps = this.provider.capabilities();
+    return {
+      cfg,
+      prefs,
+      imageModel,
+      imageProvider,
+      transport: resolveTransport(this.ctx, imageProvider),
+      caps: this.provider.capabilities(),
+    };
+  }
+
+  async startGeneration(args = {}) {
+    await this.ensureReady();
+    const { cfg, prefs, imageModel, transport, caps } = await this.resolveImageTarget(
+      String(args.imageModelId || "").trim(),
+    );
 
     const mode = args.mode === "image" ? "image" : "text";
     const prompt = String(args.prompt || "").trim();
@@ -1228,6 +1354,316 @@ class ImageWorkbenchPlugin {
   }
 
   /**
+   * 局部重绘：以图库中一张图为底图，mask 的透明区域交给上游重绘。
+   * 结果作为新轮次落盘，原图保持不变。
+   */
+  async startInpaint(args = {}) {
+    await this.ensureReady();
+    const sourceImageId = String(args.sourceImageId || "").trim();
+    if (!sourceImageId) throw new Error("缺少底图");
+    const source = this.store.get(sourceImageId);
+    if (!source) throw new Error("底图不存在或已被删除");
+    const sourcePath = this.store.getImagePath(sourceImageId);
+    const sourceBuffer = await fs.promises.readFile(sourcePath);
+    const sourceSize =
+      source.width && source.height
+        ? { width: source.width, height: source.height }
+        : readImageSize(sourceBuffer, source.mediaType);
+    const mask = parseMaskDataUrl(args.maskDataUrl);
+    const maskSize = readImageSize(mask.buffer, "image/png");
+    if (!maskSize?.width || !maskSize?.height) {
+      throw new Error("蒙版不是有效的 PNG 图片");
+    }
+    if (
+      sourceSize?.width &&
+      sourceSize?.height &&
+      (maskSize.width !== sourceSize.width || maskSize.height !== sourceSize.height)
+    ) {
+      throw new Error(
+        `蒙版尺寸 ${maskSize.width}×${maskSize.height} 与底图 ${sourceSize.width}×${sourceSize.height} 不一致`,
+      );
+    }
+
+    const { cfg, prefs, imageModel, transport, caps } = await this.resolveImageTarget(
+      String(args.imageModelId || "").trim(),
+    );
+    if (caps.mask === false) throw new Error("当前协议不支持局部重绘");
+    const prompt =
+      String(args.prompt || "").trim() ||
+      String(source.prompt || "").trim() ||
+      "保持原图内容、光线与风格，重绘涂抹区域";
+    if (prompt.length > MAX_PROMPT) throw new Error(`重绘描述过长（上限 ${MAX_PROMPT} 字）`);
+
+    const quality = pickString(args.quality, caps.params.quality, prefs.quality);
+    const background = pickString(args.background, caps.params.background, prefs.background);
+    const outputFormat = pickString(args.outputFormat, caps.params.outputFormat, prefs.outputFormat);
+    const moderation = pickString(args.moderation, caps.params.moderation, prefs.moderation);
+    const compression = Math.round(clampNumber(args.compression, prefs.compression, 0, 100));
+    // 请求端用 auto 让上游沿用底图比例；轮次展示沿用底图尺寸。
+    const requestSize = "auto";
+    const displaySize = String(source.size || "").trim() || "auto";
+    const timeoutMs = Math.max(30000, Math.min(300000, cfg.timeoutSec * 1000));
+
+    // 保留蒙版供失败批次重试；写盘失败不阻断首次生成，只是重试入口不可用。
+    let maskFile = null;
+    try {
+      const maskDir = path.join(this.dataDir, "inpaint-masks");
+      await fs.promises.mkdir(maskDir, { recursive: true });
+      const filename = `${randomUUID()}.png`;
+      await fs.promises.writeFile(path.join(maskDir, filename), mask.buffer);
+      maskFile = filename;
+    } catch (error) {
+      console.error(`[${PLUGIN_ID}] save inpaint mask failed:`, error?.message || error);
+    }
+
+    const round = this.rounds.create({
+      prompt,
+      mode: "image",
+      operation: "inpaint",
+      sourceImageId,
+      maskFile,
+      providerConfigId: imageModel.providerConfigId,
+      model: imageModel.model,
+      ratio: source.ratio || prefs.ratio,
+      size: displaySize,
+      count: 1,
+      batchSize: 1,
+      batches: createBatchPlan(1, 1),
+      quality,
+      background,
+      outputFormat,
+      compression,
+      moderation,
+      reference: {
+        galleryId: sourceImageId,
+        uploadId: null,
+        mediaType: source.mediaType || null,
+      },
+      references: [
+        {
+          galleryId: sourceImageId,
+          uploadId: null,
+          mediaType: source.mediaType || null,
+        },
+      ],
+      status: "queued",
+      message: "排队中",
+    });
+    const roundId = round.id;
+    const reference = {
+      buffer: sourceBuffer,
+      dataUrl: `data:${source.mediaType};base64,${sourceBuffer.toString("base64")}`,
+      mediaType: source.mediaType,
+      galleryId: sourceImageId,
+    };
+    const job = this.jobs.create({
+      type: "inpaint",
+      label: "局部重绘",
+      total: 1,
+      params: {
+        mode: "image",
+        model: imageModel.model,
+        size: displaySize,
+        count: 1,
+        batchSize: 1,
+        roundId,
+        sourceImageId,
+      },
+      run: (jobInfo, signal, progress) =>
+        this.runGenerationBatch(
+          {
+            roundId,
+            batchIndex: 0,
+            batchTotal: 1,
+            requested: 1,
+            prompt,
+            negativePrompt: "",
+            mode: "image",
+            operation: "inpaint",
+            model: imageModel.model,
+            providerConfigId: imageModel.providerConfigId,
+            transport,
+            size: requestSize,
+            ratio: round.ratio,
+            quality,
+            background,
+            outputFormat,
+            compression,
+            moderation,
+            seed: null,
+            sendSeed: false,
+            sendNegative: false,
+            references: [reference],
+            parentId: sourceImageId,
+            timeoutMs,
+            i2iTransport: "edits",
+            maskBuffer: mask.buffer,
+          },
+          jobInfo,
+          signal,
+          progress,
+        ),
+    });
+    this.rounds.updateBatch(roundId, 0, { jobId: job.id });
+    this.rounds.update(roundId, { jobId: job.id });
+    return {
+      jobId: job.id,
+      job,
+      jobIds: [job.id],
+      jobs: [job],
+      roundId,
+      round: this.publicRound(this.rounds.get(roundId)),
+    };
+  }
+
+  /**
+   * 重试失败/中断的批次：沿用原轮次参数，完成后图片补回原批次位置。
+   */
+  async retryBatch(args = {}) {
+    await this.ensureReady();
+    const roundId = String(args.roundId || "").trim();
+    const batchIndex = Number(args.batchIndex);
+    const round = this.rounds.get(roundId);
+    if (!round) throw new Error("轮次不存在");
+    if (!Number.isInteger(batchIndex) || batchIndex < 0) throw new Error("批次序号不正确");
+    const batch = round.batches[batchIndex];
+    if (!batch) throw new Error("批次不存在");
+    if (!["failed", "interrupted"].includes(batch.status)) {
+      throw new Error("该批次当前不可重试");
+    }
+    if (round.operation === "inpaint" && !round.maskFile) {
+      throw new Error("蒙版文件已丢失，请重新局部重绘");
+    }
+
+    const cfg = await this.readConfig();
+    const imageProvider = (cfg.imageProviders || []).find(
+      (provider) => provider.id === round.providerConfigId,
+    );
+    if (!imageProvider) throw new Error("供应商配置已不存在，无法重试");
+    const transport = resolveTransport(this.ctx, imageProvider);
+    const references =
+      round.mode === "image" ? await this.loadReferences({ references: round.references }) : [];
+    if (round.mode === "image" && !references.length) {
+      throw new Error("参考图已不存在，无法重试");
+    }
+
+    let maskBuffer = null;
+    if (round.operation === "inpaint") {
+      try {
+        maskBuffer = await fs.promises.readFile(
+          path.join(this.dataDir, "inpaint-masks", path.basename(round.maskFile)),
+        );
+      } catch {
+        throw new Error("蒙版文件已丢失，请重新局部重绘");
+      }
+    }
+
+    // 加载参数期间可能已被另一次重试启动，重新读取确认。
+    const currentBatch = this.rounds.get(roundId)?.batches?.[batchIndex];
+    if (!currentBatch || !["failed", "interrupted"].includes(currentBatch.status)) {
+      throw new Error("该批次已开始重试");
+    }
+
+    const timeoutMs = Math.max(30000, Math.min(300000, cfg.timeoutSec * 1000));
+    const requestSize = round.operation === "inpaint" ? "auto" : round.size;
+    this.rounds.updateBatch(roundId, batchIndex, {
+      status: "queued",
+      imageIds: [],
+      actualCount: 0,
+      warnings: [],
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+    });
+    const activeNow = (this.rounds.get(roundId)?.batches || []).some(
+      (item) => item.status === "running",
+    );
+    this.rounds.update(roundId, {
+      status: activeNow ? "running" : "queued",
+      message: activeNow ? "重试排队中" : "排队中",
+      error: null,
+      finishedAt: null,
+    });
+
+    let job;
+    try {
+      job = this.jobs.create({
+        type: "generate",
+        label:
+          round.operation === "inpaint"
+            ? "局部重绘"
+            : round.mode === "image"
+              ? "图生图"
+              : "文生图",
+        total: batch.requested,
+        params: {
+          mode: round.mode,
+          model: round.model,
+          size: round.size,
+          count: round.count,
+          batchSize: round.batchSize,
+          batchIndex,
+          batchTotal: round.batches.length,
+          roundId,
+          retry: true,
+        },
+        run: (jobInfo, signal, progress) =>
+          this.runGenerationBatch(
+            {
+              roundId,
+              batchIndex,
+              batchTotal: round.batches.length,
+              requested: batch.requested,
+              prompt: round.prompt,
+              negativePrompt: round.negativePrompt,
+              mode: round.mode,
+              operation: round.operation,
+              model: round.model,
+              providerConfigId: round.providerConfigId,
+              transport,
+              size: requestSize,
+              ratio: round.ratio,
+              quality: round.quality,
+              background: round.background,
+              outputFormat: round.outputFormat,
+              compression: round.compression,
+              moderation: round.moderation,
+              seed: round.seed,
+              sendSeed: round.sendSeed,
+              sendNegative: round.sendNegative,
+              references,
+              parentId: round.reference?.galleryId || null,
+              timeoutMs,
+              i2iTransport: round.operation === "inpaint" ? "edits" : cfg.i2iTransport,
+              maskBuffer,
+            },
+            jobInfo,
+            signal,
+            progress,
+          ),
+      });
+    } catch (error) {
+      const message = error?.message ? String(error.message) : String(error);
+      this.rounds.updateBatch(roundId, batchIndex, {
+        status: "failed",
+        error: message,
+        finishedAt: Date.now(),
+      });
+      this.maybeFinalizeRound(roundId);
+      throw error;
+    }
+    this.rounds.updateBatch(roundId, batchIndex, { jobId: job.id });
+    return {
+      jobId: job.id,
+      job,
+      jobIds: [job.id],
+      jobs: [job],
+      roundId,
+      round: this.publicRound(this.rounds.get(roundId)),
+    };
+  }
+
+  /**
    * 执行单个批次：一次 provider.generate、逐张保存、独立失败。
    * 同一轮的多个批次由 JobManager 按全局并发/FIFO 调度。
    */
@@ -1257,6 +1693,8 @@ class ImageWorkbenchPlugin {
       parentId,
       timeoutMs,
       i2iTransport,
+      operation,
+      maskBuffer,
     } = context;
     const batchLabel = `第 ${batchIndex + 1}/${batchTotal} 批`;
     const startedAt = Date.now();
@@ -1331,6 +1769,7 @@ class ImageWorkbenchPlugin {
         referenceBuffer: references[0]?.buffer,
         referenceDataUrl: references[0]?.dataUrl,
         referenceMediaType: references[0]?.mediaType,
+        maskBuffer: maskBuffer || null,
         timeoutMs,
         signal,
       };
@@ -1401,6 +1840,7 @@ class ImageWorkbenchPlugin {
             model,
             provider: providerConfigId,
             mode,
+            operation: operation || "",
             size,
             ratio,
             seed,

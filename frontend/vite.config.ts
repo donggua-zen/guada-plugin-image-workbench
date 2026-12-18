@@ -26,6 +26,8 @@ const scopePlugin = {
       if (value.startsWith("body.")) return `.iw-root${value.slice(4)}`;
       if (value.startsWith("html.")) return `.iw-root${value.slice(4)}`;
       if (value.startsWith(".iw-root")) return value;
+      // 模板市场弹窗用 Teleport 到 body，不在 .iw-root 里；tpl- 前缀的类保持全局选择器
+      if (value.startsWith(".tpl-")) return value;
       return `.iw-root ${value}`;
     });
   },

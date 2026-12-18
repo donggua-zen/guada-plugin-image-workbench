@@ -141,6 +141,7 @@ const { ProviderHttpService } = require(
     "start_agent_turn",
     "cancel_agent_turn",
     "clear_agent_thread",
+    "list_templates",
   ]) {
     if (!rpcMethods.includes(method)) failures.push(`RPC ${method} 未注册`);
   }

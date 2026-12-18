@@ -272,6 +272,149 @@ test("startGeneration 创建轮次并在保存图片后写入 imageIds", async (
   }
 });
 
+test("startInpaint 以底图创建局部重绘轮次并透传 mask", async () => {
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const { plugin, dataDir, jobs, images, generated } = makePlugin();
+  const sourceId = "source-1";
+  images.set(sourceId, {
+    id: sourceId,
+    file: "source.png",
+    mediaType: "image/png",
+    bytes: PNG.length,
+    width: 1,
+    height: 1,
+    prompt: "原提示词",
+    ratio: "1:1",
+    model: "image-a",
+    provider: "host:p1",
+    createdAt: Date.now(),
+  });
+  fs.writeFileSync(path.join(dataDir, "source.png"), PNG);
+  try {
+    const started = await plugin.startInpaint({
+      sourceImageId: sourceId,
+      maskDataUrl: `data:image/png;base64,${PNG.toString("base64")}`,
+    });
+    assert.equal(started.round.operation, "inpaint");
+    assert.equal(started.round.sourceImageId, sourceId);
+    assert.equal(started.round.prompt, "原提示词");
+    assert.equal(started.round.count, 1);
+    assert.equal(started.job.params.sourceImageId, sourceId);
+
+    const result = await jobs[0].run(
+      { id: started.jobId },
+      new AbortController().signal,
+      () => {},
+    );
+    assert.equal(result.images.length, 1);
+    assert.equal(generated.length, 1);
+    assert.ok(Buffer.isBuffer(generated[0].maskBuffer));
+    assert.equal(generated[0].mode, "image");
+    assert.equal(generated[0].i2iTransport, "edits");
+    assert.equal(generated[0].prompt, "原提示词");
+
+    const round = plugin.rounds.get(started.roundId);
+    assert.equal(round.status, "completed");
+    assert.equal(round.batches[0].status, "completed");
+    assert.equal(round.imageIds.length, 1);
+    assert.equal(plugin.store.get(round.imageIds[0]).operation, "inpaint");
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("startInpaint 拒绝与底图尺寸不一致的蒙版", async () => {
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const { plugin, dataDir, images } = makePlugin();
+  const sourceId = "source-1";
+  images.set(sourceId, {
+    id: sourceId,
+    file: "source.png",
+    mediaType: "image/png",
+    width: 2,
+    height: 2,
+    prompt: "原提示词",
+    createdAt: Date.now(),
+  });
+  fs.writeFileSync(path.join(dataDir, "source.png"), PNG);
+  try {
+    await assert.rejects(
+      () =>
+        plugin.startInpaint({
+          sourceImageId: sourceId,
+          maskDataUrl: `data:image/png;base64,${PNG.toString("base64")}`,
+        }),
+      /蒙版尺寸/,
+    );
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("retryBatch 复用原轮次并把图片补回失败批次位置", async () => {
+  let calls = 0;
+  const { plugin, dataDir, jobs } = makePlugin({
+    rawConfig: { batchSize: 1 },
+    generate: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("content policy blocked");
+      return {
+        images: [{ buffer: Buffer.from("ok") }],
+        revisedPrompt: "",
+        transport: "test",
+      };
+    },
+  });
+  try {
+    const started = await plugin.startGeneration({
+      prompt: "重试测试",
+      imageModelId: "host:p1:image-a",
+      count: 2,
+    });
+    assert.equal(started.round.batches.length, 2);
+    await assert.rejects(
+      () => jobs[0].run({ id: jobs[0].id }, new AbortController().signal, () => {}),
+      /content policy/,
+    );
+    await jobs[1].run({ id: jobs[1].id }, new AbortController().signal, () => {});
+    const partial = plugin.rounds.get(started.roundId);
+    assert.equal(partial.status, "partial");
+    assert.equal(partial.batches[0].status, "failed");
+    assert.equal(partial.batches[1].status, "completed");
+
+    const retried = await plugin.retryBatch({
+      roundId: started.roundId,
+      batchIndex: 0,
+    });
+    assert.equal(retried.roundId, started.roundId);
+    assert.equal(retried.round.batches[0].status, "queued");
+    assert.equal(retried.round.status, "queued");
+    assert.equal(retried.round.batches[1].status, "completed");
+
+    const retryJob = jobs.find((job) => job.id === retried.jobId);
+    await retryJob.run({ id: retryJob.id }, new AbortController().signal, () => {});
+
+    const after = plugin.rounds.get(started.roundId);
+    assert.equal(after.status, "completed");
+    assert.equal(after.batches[0].status, "completed");
+    assert.equal(after.batches[0].imageIds.length, 1);
+    assert.equal(after.batches[1].imageIds.length, 1);
+    assert.deepEqual(after.imageIds, [
+      after.batches[0].imageIds[0],
+      after.batches[1].imageIds[0],
+    ]);
+    assert.equal((await plugin.listRounds({ limit: 20 })).total, 1);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
 test("多参考图：按模型上限写入轮次", async () => {
   const { plugin, dataDir } = makePlugin({
     rawConfig: {

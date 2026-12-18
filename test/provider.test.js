@@ -142,6 +142,43 @@ test("图生图：标准 /images/edits multipart", async () => {
   server.close();
 });
 
+test("局部重绘：mask 使用 image + mask multipart，强制 edits", async () => {
+  let body = null;
+  const { server, baseUrl } = await startServer(async (req, res) => {
+    if (req.url === "/v1/images/edits") {
+      body = (await readBody(req)).toString("utf8");
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ data: [{ b64_json: PNG_B64 }] }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  const result = await generate({
+    baseUrl,
+    apiKey: "sk-test",
+    model: "m",
+    prompt: "把猫换成狗",
+    size: "auto",
+    count: 1,
+    mode: "image",
+    i2iTransport: "generations-image",
+    referenceBuffer: PNG,
+    referenceDataUrl: `data:image/png;base64,${PNG_B64}`,
+    maskBuffer: PNG,
+    timeoutMs: 5000,
+  });
+  assert.equal(result.transport, "edits");
+  assert.match(body, /name="image"/);
+  assert.match(body, /filename="reference.png"/);
+  assert.match(body, /name="mask"/);
+  assert.match(body, /filename="mask.png"/);
+  assert.match(body, /name="prompt"/);
+  assert.doesNotMatch(body, /name="image\[\]"/);
+  server.close();
+});
+
 test("图生图：多参考图使用 image[] multipart", async () => {
   let body = null;
   const { server, baseUrl } = await startServer(async (req, res) => {
