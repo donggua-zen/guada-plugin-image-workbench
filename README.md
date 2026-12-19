@@ -152,7 +152,7 @@ npm test
 
 ```json
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "buildId": "20261213-163639-941",
   "builtAt": "2026-12-13T08:36:39.941Z",
   "hash": "f19628d3b893b2fc"

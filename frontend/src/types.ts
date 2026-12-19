@@ -429,6 +429,16 @@ export interface TemplateItem {
   license: string;
   attribution_required: boolean;
   source_url: string;
+  /** 类型（单选 key，文案见 TemplateIndex.labels.category）；旧清单没有时为空 */
+  category?: string;
+  /** 风格（多选 key，文案见 TemplateIndex.labels.style） */
+  styles?: string[];
+}
+
+/** 标签文案：模板上只存 key，界面按语言取 zh/en */
+export interface TemplateLabels {
+  category: Record<string, { zh: string; en: string }>;
+  style: Record<string, { zh: string; en: string }>;
 }
 
 export interface TemplateIndex {
@@ -439,6 +449,7 @@ export interface TemplateIndex {
   error: string | null;
   updatedAt?: string;
   requestedUrl?: string;
+  labels?: TemplateLabels;
 }
 
 export interface PluginHost {

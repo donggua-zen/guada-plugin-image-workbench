@@ -10,18 +10,19 @@
         <p>挑一个提示词模板，填好变量、传参考图即可开始创作。</p>
       </div>
       <div class="gallery-tools">
-        <label class="gallery-search">
-          <Search20Regular />
-          <div class="ui-field-mount">
-            <GdInput
-              :model-value="query"
-              placeholder="搜索模板…"
-              clearable
-              size="small"
-              aria-label="搜索模板"
-              @update:model-value="(value: string) => (query = String(value || ''))"
-            />
-          </div>
+        <label class="iw-tpl-search">
+          <GdInput
+            :model-value="query"
+            placeholder="搜索模板…"
+            clearable
+            size="small"
+            aria-label="搜索模板"
+            @update:model-value="(value: string) => (query = String(value || ''))"
+          >
+            <template #prefix>
+              <Search20Regular class="iw-tpl-search-icon" />
+            </template>
+          </GdInput>
         </label>
         <GdButton size="small" :loading="loading" @click="load(true)">
           <span class="iw-tpl-btn-content"><ArrowSync20Regular /> 刷新</span>
@@ -29,24 +30,28 @@
       </div>
     </header>
 
-    <div v-if="modelOptions.length > 1" class="iw-tpl-chips" role="tablist" aria-label="按推荐模型筛选">
+    <!-- 标签筛选 chips（单选；一张图可带多个标签，但一次只按一个标签筛；
+         再点一次取消回到「全部」）：与宿主插件页 .plugins-chip 同款简约样式 -->
+    <div v-if="tagChips.length" class="iw-tpl-chips" role="group" aria-label="按标签筛选">
       <button
         type="button"
         class="iw-tpl-chip"
-        :class="{ 'is-active': modelFilter === '' }"
-        @click="modelFilter = ''"
+        :class="{ 'is-active': activeTag === '' }"
+        :aria-pressed="activeTag === ''"
+        @click="activeTag = ''"
       >
-        全部
+        {{ lang === "en" ? "All" : "全部" }}<span class="iw-tpl-chip__count">{{ templates.length }}</span>
       </button>
       <button
-        v-for="name in modelOptions"
-        :key="name"
+        v-for="chip in tagChips"
+        :key="chip.key"
         type="button"
         class="iw-tpl-chip"
-        :class="{ 'is-active': modelFilter === name }"
-        @click="modelFilter = name"
+        :class="{ 'is-active': activeTag === chip.key }"
+        :aria-pressed="activeTag === chip.key"
+        @click="toggleTag(chip.key)"
       >
-        {{ name }}
+        {{ chip.label }}<span class="iw-tpl-chip__count">{{ chip.count }}</span>
       </button>
     </div>
 
@@ -67,18 +72,18 @@
         class="tpl-card"
         role="button"
         tabindex="0"
-        :aria-label="`查看模板：${tpl.title_zh || tpl.title_en || tpl.id}`"
+        :aria-label="`查看模板：${titleOf(tpl)}`"
         @click="openDetail(tpl)"
         @keydown.enter="openDetail(tpl)"
       >
         <div class="tpl-thumb">
           <img
             :src="api.templateImageUrl(tpl.id)"
-            :alt="tpl.title_zh || tpl.title_en || '模板示例图'"
+            :alt="titleOf(tpl)"
             loading="lazy"
           />
           <div class="tpl-top">
-            <span class="tpl-pill">模板</span>
+            <span class="tpl-pill">{{ lang === "en" ? "Template" : "模板" }}</span>
             <span v-if="tpl.recommended_model" class="tpl-pill tpl-pill-model">
               {{ tpl.recommended_model }}
             </span>
@@ -92,20 +97,20 @@
               <span class="tpl-author-name">{{ authorOf(tpl) }}</span>
             </span>
             <span class="tpl-stats">
-              <span v-if="tpl.ref_count">参考图 {{ tpl.ref_count }}</span>
-              <span v-if="tpl.variables.length">变量 {{ tpl.variables.length }}</span>
+              <span v-if="tpl.ref_count">{{ lang === "en" ? `Ref ${tpl.ref_count}` : `参考图 ${tpl.ref_count}` }}</span>
+              <span v-if="tpl.variables.length">{{ lang === "en" ? `Var ${tpl.variables.length}` : `变量 ${tpl.variables.length}` }}</span>
             </span>
           </div>
         </div>
-        <div class="tpl-title" :title="tpl.title_zh || tpl.title_en || tpl.id">
-          {{ tpl.title_zh || tpl.title_en || tpl.id }}
+        <div class="tpl-title" :title="titleOf(tpl)">
+          {{ titleOf(tpl) }}
         </div>
         <div
-          v-if="tpl.title_en && tpl.title_en !== tpl.title_zh"
+          v-if="subtitleOf(tpl)"
           class="tpl-sub"
-          :title="tpl.title_en"
+          :title="subtitleOf(tpl)"
         >
-          {{ tpl.title_en }}
+          {{ subtitleOf(tpl) }}
         </div>
       </article>
     </div>
@@ -280,7 +285,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ArrowSync20Regular, Search20Regular } from "@vicons/fluent";
 import ZoomableImage from "./ZoomableImage.vue";
 import type { WorkbenchApi } from "../api";
-import type { ReferenceImage, TemplateItem } from "../types";
+import type { ReferenceImage, TemplateItem, TemplateLabels } from "../types";
 
 const props = defineProps<{
   api: WorkbenchApi;
@@ -293,12 +298,17 @@ const emit = defineEmits<{
 }>();
 
 const templates = ref<TemplateItem[]>([]);
+/** index.json 顶部的标签文案表（category / style 的 zh/en） */
+const templateLabels = ref<TemplateLabels | null>(null);
 const loading = ref(false);
 const error = ref("");
 const stale = ref(false);
 const fetchedAt = ref<number | null>(null);
 const query = ref("");
-const modelFilter = ref("");
+/** 当前选中的标签（单选，`组:key`）；空串 = 全部 */
+const activeTag = ref("");
+/** 界面语言：优先跟随宿主 locale（zh-CN / en-US…），取不到时按中文 */
+const lang = ref<"zh" | "en">("zh");
 
 const detailOpen = ref(false);
 const activeTemplate = ref<TemplateItem | null>(null);
@@ -326,24 +336,87 @@ const notice = computed(() => {
   return "";
 });
 
-const modelOptions = computed(() => {
-  const set = new Set<string>();
-  for (const tpl of templates.value) {
-    if (tpl.recommended_model) set.add(tpl.recommended_model);
+/** 界面语言：优先跟随宿主（localStorage 的 app-language / <html lang>），取不到时按中文 */
+function detectLang(): "zh" | "en" {
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("app-language") : "";
+    if (saved) return saved.toLowerCase().startsWith("en") ? "en" : "zh";
+    const html = typeof document !== "undefined" ? document.documentElement.lang : "";
+    if (html && html.toLowerCase().startsWith("en")) return "en";
+  } catch {
+    /* ignore */
   }
-  return [...set].sort();
+  return "zh";
+}
+
+/** 标签文案：模板上只存 key，按界面语言从 index.json 的 labels 取 zh/en；取不到回退到 key */
+function labelOf(group: "category" | "style", key: string): string {
+  const entry = templateLabels.value?.[group]?.[key];
+  if (!entry) return key;
+  return lang.value === "en" ? entry.en || entry.zh || key : entry.zh || entry.en || key;
+}
+
+/** 当前语言的标题 / 另一种语言的副标题 */
+function titleOf(tpl: TemplateItem): string {
+  return lang.value === "en" ? tpl.title_en || tpl.title_zh || tpl.id : tpl.title_zh || tpl.title_en || tpl.id;
+}
+function subtitleOf(tpl: TemplateItem): string {
+  const other = lang.value === "en" ? tpl.title_zh : tpl.title_en;
+  return other && other !== titleOf(tpl) ? other : "";
+}
+
+/** 一条模板身上的全部标签（category + styles），用 `组:key` 形式保证两组之间不撞名 */
+function tagsOf(tpl: TemplateItem): string[] {
+  const out: string[] = [];
+  if (tpl.category) out.push(`category:${tpl.category}`);
+  for (const s of tpl.styles || []) out.push(`style:${s}`);
+  return out;
+}
+
+/**
+ * 标签 chips：类型和风格不区分，合并成一组，按数量降序。
+ * 一张图可以同时命中多个标签，所以各标签计数之和会大于总数——这是预期行为。
+ * 「其他」是兜底类，不论数量多少都排在最后，不参与排序。
+ */
+const OTHER_TAG = "category:other";
+
+const tagChips = computed(() => {
+  const counts = new Map<string, number>();
+  for (const tpl of templates.value) {
+    for (const tag of tagsOf(tpl)) counts.set(tag, (counts.get(tag) || 0) + 1);
+  }
+  const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const main = entries.filter(([key]) => key !== OTHER_TAG);
+  const other = entries.filter(([key]) => key === OTHER_TAG);
+  return [...main, ...other].map(([key, count]) => {
+    const [group, name] = key.split(":");
+    return { key, count, label: labelOf(group as "category" | "style", name) };
+  });
 });
+
+/** 当前选中的标签（单选）；空串 = 全部 */
+function toggleTag(key: string) {
+  activeTag.value = activeTag.value === key ? "" : key;
+}
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
+  const active = activeTag.value;
   return templates.value.filter((tpl) => {
-    if (modelFilter.value && tpl.recommended_model !== modelFilter.value) return false;
+    if (active && !tagsOf(tpl).includes(active)) return false;
     if (!q) return true;
+    const tagLabels = tagsOf(tpl)
+      .map((t) => {
+        const [group, name] = t.split(":");
+        return labelOf(group as "category" | "style", name);
+      })
+      .join(" ");
     return (
-      tpl.title_zh.toLowerCase().includes(q) ||
-      tpl.title_en.toLowerCase().includes(q) ||
+      titleOf(tpl).toLowerCase().includes(q) ||
+      subtitleOf(tpl).toLowerCase().includes(q) ||
       tpl.prompt.toLowerCase().includes(q) ||
-      tpl.id.toLowerCase().includes(q)
+      tpl.id.toLowerCase().includes(q) ||
+      tagLabels.toLowerCase().includes(q)
     );
   });
 });
@@ -399,6 +472,7 @@ async function load(refresh = false) {
   try {
     const data = await props.api.listTemplates({ refresh });
     templates.value = Array.isArray(data?.templates) ? data.templates : [];
+    templateLabels.value = data?.labels ?? null;
     error.value = data?.error ? String(data.error) : "";
     stale.value = data?.stale === true;
     fetchedAt.value = data?.fetchedAt ?? null;
@@ -516,6 +590,7 @@ function onModalKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+  lang.value = detectLang();
   void load(false);
   window.addEventListener("keydown", onModalKeydown);
 });
@@ -526,9 +601,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* 滚动容器（.gallery-view）保持满宽，滚动条贴在面板最右侧；只把内容区限宽居中 */
-.iw-tpl-view {
+/* 滚动容器（.gallery-view）保持满宽，滚动条贴在面板最右侧；只把内容区限宽居中。
+   上下内边距挪到内层 .iw-tpl-inner：否则 sticky 的 top:0 只能贴到 padding 下沿，
+   想贴到容器顶边就得用负 top + 大 padding 的 hack（会多出一条空白）。 */
+.gallery-view.iw-tpl-view {
   display: block;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .iw-tpl-inner {
@@ -537,6 +616,7 @@ onBeforeUnmount(() => {
   width: 100%;
   max-width: 1400px;
   margin: 0 auto;
+  padding: 28px 0;
   box-sizing: border-box;
 }
 
@@ -545,7 +625,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 15px;
-  margin-bottom: 26px;
+  margin-bottom: 0;
 }
 
 @media (max-width: 980px) {
@@ -560,6 +640,8 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
   gap: 18px 14px;
+  /* chips 的下边距收到与上边距一致（13px），剩下的 9px 由网格上边距补足，总间距维持 22px */
+  margin-top: 9px;
 }
 
 .tpl-card {
@@ -609,13 +691,14 @@ onBeforeUnmount(() => {
   line-height: 16px;
   padding: 1px 6px;
   border-radius: 5px;
+  /* 不用 backdrop-filter：滚动时浏览器要逐帧重新采样下方图片做模糊，
+     和图片层的重绘节奏对不上，标签会「慢半拍」/闪烁。半透明底已足够保证可读性。 */
   background: rgba(17, 17, 22, 0.72);
   color: #fff;
   max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  backdrop-filter: blur(4px);
 }
 
 .tpl-pill-model {
@@ -717,27 +800,67 @@ onBeforeUnmount(() => {
   height: 14px;
 }
 
+/* 搜索框：图标走 GdInput 的 prefix 插槽放进输入框内部，不再外挂 */
+.iw-tpl-search {
+  display: block;
+  width: 220px;
+}
+
+.iw-tpl-search :deep(.gd-input__prefix) {
+  color: var(--gd-color-text-gray, #8a8a95);
+}
+
+.iw-tpl-search-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* 类型筛选 chips：与宿主插件页 .plugins-chip 同款简约样式（无边框、透明底、选中浅灰底） */
 .iw-tpl-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin: -12px 0 16px;
+  gap: 4px;
+  /* 吸顶：top:0 贴滚动容器顶边（容器上下 padding 已挪到 .iw-tpl-inner）；
+     底色与内容区一致（--gd-color-bg）。与下方卡片的 22px 间距用 padding-bottom
+     而不是 margin-bottom：margin 是透明的，卡片滚到吸顶条下面时会从那条缝里露出来。 */
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  /* 左右各外扩 16px（负 margin + 等量 padding，内容位置不变）：
+     卡片的 box-shadow 会向左右溢出约 10px，不外扩的话阴影会从吸顶条两侧露出来。
+     与标题的间距由本条的 padding-top 承担（标题 margin-bottom 已归零），尺寸减半：26px → 13px；
+     下边距与上边距取同一尺寸（13px），剩下的间距由下方 .tpl-grid 的 margin-top 补足（维持总间距 22px）。 */
+  margin: 0 -16px;
+  padding: 13px 16px;
+  background: var(--gd-color-bg, #fff);
 }
 
 .iw-tpl-chip {
-  border: 1px solid var(--gd-color-border, #e5e5e5);
-  background: transparent;
-  color: var(--gd-color-text-2, #666);
+  padding: 4px 12px;
+  border: 0;
   border-radius: 999px;
-  padding: 3px 10px;
-  font-size: 11px;
+  background: transparent;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--gd-color-text-gray, #8a8a95);
   cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.iw-tpl-chip:hover {
+  background: var(--gd-color-surface-subtle-hover, #f2f2f5);
+  color: var(--gd-color-text, #333);
 }
 
 .iw-tpl-chip.is-active {
-  background: var(--gd-color-primary, #f0f);
-  border-color: var(--gd-color-primary, #f0f);
-  color: #fff;
+  background: var(--gd-color-sidebar-bg-active, #ececf0);
+  color: var(--gd-color-text, #333);
+}
+
+.iw-tpl-chip__count {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--gd-color-text-disabled, #b5b5c0);
 }
 
 .iw-tpl-notice {
