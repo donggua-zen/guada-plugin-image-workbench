@@ -1,6 +1,6 @@
 # 图片创作工作台 · Image Workbench
 
-独立插件：通过 `main` slot 在 GuaDa 左侧导航注册「图片创作工作台」全页工作台。
+独立插件：通过 `main` slot 在 GuaDa 左侧导航注册「图片创作」全页工作台。
 
 一期范围：
 
@@ -29,7 +29,7 @@ mklink /J D:\AI\ai_chat\plugins\image-workbench D:\AI\guada_plugins\guada-plugin
 
 ## 配置
 
-打开 **图片创作工作台 → 设置**，所有配置都在这一页：
+打开 **图片创作 → 设置**，所有配置都在这一页：
 
 - 供应商列表：可添加多个宿主供应商和手动 API；点击某个供应商编辑它。
 - 手动供应商：名称、API 地址、API Key；每个手动供应商独立保存，Key 可单独清除。

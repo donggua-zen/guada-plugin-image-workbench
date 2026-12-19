@@ -1,8 +1,8 @@
 {
   "version": "0.1.0",
-  "buildId": "20261218-235339-827",
-  "builtAt": "2026-12-18T15:53:39.827Z",
-  "hash": "0525d2f3b8fabafd",
+  "buildId": "20261219-090611-154",
+  "builtAt": "2026-12-19T01:06:11.154Z",
+  "hash": "74b8bff4b42867fc",
   "assets": [
     {
       "name": "ImageWorkbench.css",
@@ -10,7 +10,7 @@
     },
     {
       "name": "ImageWorkbench.js",
-      "bytes": 166835
+      "bytes": 166826
     }
   ]
 }

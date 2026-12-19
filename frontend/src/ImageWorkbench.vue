@@ -5,7 +5,7 @@
         <GdTabs
           :model-value="view"
           :tabs="tabs"
-          aria-label="图片创作工作台导航"
+          aria-label="图片创作导航"
           @update:model-value="setView"
         />
       </div>
