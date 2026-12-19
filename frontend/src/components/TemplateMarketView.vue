@@ -129,7 +129,8 @@
       <div class="tpl-modal-backdrop" @click="closeDetail"></div>
       <div class="tpl-modal-panel">
         <div class="tpl-modal-media">
-          <img
+          <ZoomableImage
+            :key="activeTemplate.id"
             :src="api.templateImageUrl(activeTemplate.id)"
             :alt="activeTemplate.title_zh || activeTemplate.title_en || '模板示例图'"
           />
@@ -275,8 +276,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ArrowSync20Regular, Search20Regular } from "@vicons/fluent";
+import ZoomableImage from "./ZoomableImage.vue";
 import type { WorkbenchApi } from "../api";
 import type { ReferenceImage, TemplateItem } from "../types";
 
@@ -505,8 +507,21 @@ function useActiveTemplate() {
   emit("use", { prompt, references, title: tpl.title_zh || tpl.title_en || tpl.id });
 }
 
+function onModalKeydown(event: KeyboardEvent) {
+  if (!detailOpen.value) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeDetail();
+  }
+}
+
 onMounted(() => {
   void load(false);
+  window.addEventListener("keydown", onModalKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onModalKeydown);
 });
 </script>
 
@@ -771,18 +786,11 @@ onMounted(() => {
 .tpl-modal-media {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   background: #f1f1f4;
   display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* 完整显示整张图（不裁剪、等比缩放），空白处露出浅灰底 */
-.tpl-modal-media img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .tpl-modal-side {
