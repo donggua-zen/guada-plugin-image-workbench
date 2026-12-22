@@ -78,6 +78,7 @@
                       :round="round"
                       :copied="copiedRoundId === round.id"
                       :resolve-url="mediaUrl"
+                      :can-inpaint="effectiveCapabilities?.mask !== false"
                       @reuse="reuseRound"
                       @retry="retryRound"
                       @copy="copyRoundPrompt"
@@ -345,6 +346,7 @@
                       type="button"
                       class="choice"
                       :class="{ selected: resolution === value }"
+                      :data-resolution="value"
                       :aria-pressed="resolution === value"
                       @click="setResolution(value)"
                     >
@@ -445,7 +447,7 @@
           v-else-if="view === 'settings'"
           :config="config"
           :build-info="buildInfo"
-          :capabilities="capabilities"
+          :capabilities="effectiveCapabilities"
           :preferences="preferences"
           :agent-dev-mode="AGENT_DEV_MODE"
           :testing="testing"
@@ -472,6 +474,7 @@
       :image-url="inpaintImage ? mediaUrl(inpaintImage.id) : ''"
       :image-width="inpaintImage?.width ?? null"
       :image-height="inpaintImage?.height ?? null"
+      :mask-format="effectiveCapabilities?.maskFormat || 'alpha'"
       :busy="inpaintBusy"
       @update:visible="(value) => (inpaintOpen = value)"
       @submit="submitInpaint"
@@ -795,8 +798,18 @@ const imageProviders = computed(() => config.value?.imageProviders || []);
 const activeModelEntry = computed(
   () => imageModels.value.find((entry) => entry.id === model.value) || null,
 );
+const effectiveCapabilities = computed<Capabilities | null>(
+  () => activeModelEntry.value?.capabilities || capabilities.value,
+);
 const maxReferences = computed(() =>
-  Math.max(1, Math.min(8, Number(activeModelEntry.value?.maxReferences) || 1)),
+  Math.max(
+    1,
+    Math.min(
+      10,
+      Number(activeModelEntry.value?.maxReferences) || 1,
+      Number(effectiveCapabilities.value?.maxReferences) || 10,
+    ),
+  ),
 );
 const activeProvider = computed(() => {
   const entry = activeModelEntry.value;
@@ -807,9 +820,11 @@ const activeProvider = computed(() => {
   );
 });
 const activeModelReady = computed(() => activeProvider.value?.hasApiKey === true);
-const supportsSeed = computed(() => capabilities.value?.params.seed === true);
+const supportsSeed = computed(
+  () => effectiveCapabilities.value?.params?.seed === true,
+);
 const supportsNegativePrompt = computed(
-  () => capabilities.value?.params.negativePrompt === true,
+  () => effectiveCapabilities.value?.params?.negativePrompt === true,
 );
 
 function imageModelProviderLabel(entry: ImageModelEntry): string {
@@ -851,7 +866,10 @@ const modelGroups = computed(() => {
 });
 
 const countChoices = computed(() => {
-  const max = Math.max(1, Math.min(8, Number(capabilities.value?.maxCount) || 4));
+  const max = Math.max(
+    1,
+    Math.min(8, Number(effectiveCapabilities.value?.maxCount) || 4),
+  );
   return [1, 2, 4].filter((value) => value <= max);
 });
 
@@ -894,7 +912,10 @@ function setRatio(value: string) {
 }
 
 function setResolution(value: string) {
-  if (!["1K", "2K", "4K"].includes(value)) return;
+  const allowed = effectiveCapabilities.value?.resolutions?.length
+    ? effectiveCapabilities.value.resolutions
+    : ["1K", "2K", "4K"];
+  if (!allowed.includes(value)) return;
   resolution.value = value;
   preferences.value = { ...preferences.value, resolution: value };
   queuePreferencesSave({ resolution: value });
@@ -912,33 +933,50 @@ function selectImageModel(value: string) {
   queuePreferencesSave({ imageModelId: value });
 }
 
+watch(effectiveCapabilities, (caps) => {
+  if (!caps) return;
+  const ratios = Array.isArray(caps.ratios) && caps.ratios.length ? caps.ratios : [];
+  if (ratios.length && !ratios.includes(ratio.value)) {
+    setRatio(ratios[0]);
+  }
+  const resolutions =
+    Array.isArray(caps.resolutions) && caps.resolutions.length
+      ? caps.resolutions
+      : ["1K", "2K", "4K"];
+  if (!resolutions.includes(resolution.value)) {
+    setResolution(resolutions[resolutions.length - 1] || "1K");
+  }
+  const maxCount = Math.max(1, Math.min(8, Number(caps.maxCount) || 4));
+  if (count.value > maxCount) setCount(maxCount);
+});
+
 const qualityOptions = computed(() =>
-  (capabilities.value?.params.quality || ["auto", "low", "medium", "high"]).map((value) => ({
+  (effectiveCapabilities.value?.params.quality || ["auto", "low", "medium", "high"]).map((value) => ({
     label: value,
     value,
   })),
 );
 const backgroundOptions = computed(() =>
-  (capabilities.value?.params.background || ["auto", "opaque", "transparent"]).map((value) => ({
+  (effectiveCapabilities.value?.params.background || ["auto", "opaque", "transparent"]).map((value) => ({
     label: value,
     value,
   })),
 );
 const formatOptions = computed(() =>
-  (capabilities.value?.params.outputFormat || ["png", "jpeg", "webp"]).map((value) => ({
+  (effectiveCapabilities.value?.params.outputFormat || ["png", "jpeg", "webp"]).map((value) => ({
     label: value,
     value,
   })),
 );
 const moderationOptions = computed(() =>
-  (capabilities.value?.params.moderation || ["auto", "low"]).map((value) => ({
+  (effectiveCapabilities.value?.params.moderation || ["auto", "low"]).map((value) => ({
     label: value,
     value,
   })),
 );
 
 const ratioChoices = computed(() => {
-  const supported = capabilities.value?.ratios || [
+  const supported = effectiveCapabilities.value?.ratios || [
     "1:1",
     "4:3",
     "3:4",
@@ -952,11 +990,15 @@ const ratioChoices = computed(() => {
 
 const ratioIndex = computed(() => Math.max(0, ratioChoices.value.indexOf(ratio.value)));
 
-const resolutionChoices = ["1K", "2K", "4K"];
-const resolutionIndex = computed(() => Math.max(0, resolutionChoices.indexOf(resolution.value)));
+const resolutionChoices = computed(() => {
+  const allowed = effectiveCapabilities.value?.resolutions;
+  const values = Array.isArray(allowed) && allowed.length ? allowed : ["1K", "2K", "4K"];
+  return ["1K", "2K", "4K"].filter((value) => values.includes(value));
+});
+const resolutionIndex = computed(() => Math.max(0, resolutionChoices.value.indexOf(resolution.value)));
 
 function sizeForResolution(): string {
-  const base = capabilities.value?.sizes?.[ratio.value] || [1024, 1024];
+  const base = effectiveCapabilities.value?.sizes?.[ratio.value] || [1024, 1024];
   if (resolution.value === "1K") return `${base[0]}x${base[1]}`;
   const target = resolution.value === "4K" ? 3840 : 2048;
   const longest = Math.max(base[0], base[1]);
@@ -966,14 +1008,16 @@ function sizeForResolution(): string {
 
 function inferResolution(size: string, ratioValue: string): string {
   const match = /(\d+)\s*[xX×]\s*(\d+)/.exec(String(size || ""));
-  if (!match) return "1K";
-  const base = capabilities.value?.sizes?.[ratioValue] || [1024, 1024];
+  if (!match) return resolutionChoices.value[0] || "1K";
+  const base = effectiveCapabilities.value?.sizes?.[ratioValue] || [1024, 1024];
   const longest = Math.max(Number(match[1]) || 1, Number(match[2]) || 1);
   const baseLongest = Math.max(base[0], base[1]);
   const scale = longest / baseLongest;
-  if (scale >= 3) return "4K";
-  if (scale >= 1.5) return "2K";
-  return "1K";
+  let inferred = "1K";
+  if (scale >= 3) inferred = "4K";
+  else if (scale >= 1.5) inferred = "2K";
+  if (resolutionChoices.value.includes(inferred)) return inferred;
+  return resolutionChoices.value[resolutionChoices.value.length - 1] || "1K";
 }
 
 function segmentIndicatorStyle(index: number, total: number) {
@@ -1088,10 +1132,19 @@ function mediaUrl(id: string): string {
 
 function applyPreferences(value: Preferences) {
   ratio.value = value.ratio || "4:3";
-  resolution.value = ["1K", "2K", "4K"].includes(value.resolution)
+  const allowed = resolutionChoices.value.length
+    ? resolutionChoices.value
+    : ["1K", "2K", "4K"];
+  resolution.value = allowed.includes(value.resolution)
     ? value.resolution
-    : "1K";
-  count.value = Math.max(1, Math.min(capabilities.value?.maxCount || 4, Number(value.count) || 1));
+    : allowed[0] || "1K";
+  count.value = Math.max(
+    1,
+    Math.min(
+      effectiveCapabilities.value?.maxCount || 4,
+      Number(value.count) || 1,
+    ),
+  );
   quality.value = value.quality || "auto";
   background.value = value.background || "auto";
   outputFormat.value = value.outputFormat || "png";
@@ -1842,7 +1895,13 @@ function reuseRound(round: GenerationRound) {
   negativePrompt.value = round.negativePrompt || "";
   ratio.value = round.ratio || ratio.value;
   resolution.value = inferResolution(round.size, ratio.value);
-  count.value = Math.max(1, Math.min(capabilities.value?.maxCount || 4, Number(round.count) || 1));
+  count.value = Math.max(
+    1,
+    Math.min(
+      effectiveCapabilities.value?.maxCount || 4,
+      Number(round.count) || 1,
+    ),
+  );
   quality.value = round.quality || quality.value;
   background.value = round.background || background.value;
   outputFormat.value = round.outputFormat || outputFormat.value;

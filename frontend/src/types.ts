@@ -30,10 +30,13 @@ export interface GalleryPage {
   nextOffset: number | null;
 }
 
+export type ImageProtocol = "openai-images" | "dashscope-images";
+
 /** 插件供应商配置（公共视图，不含 Key）。 */
 export interface ImageProviderConfig {
   id: string;
   kind: "host" | "manual";
+  protocol?: ImageProtocol;
   name: string;
   hostProviderId: string;
   baseUrl: string;
@@ -45,6 +48,7 @@ export interface ImageProviderConfig {
 export interface ImageProviderDraft {
   id?: string;
   kind: "host" | "manual";
+  protocol?: ImageProtocol;
   name?: string;
   hostProviderId?: string;
   baseUrl?: string;
@@ -58,6 +62,8 @@ export interface ImageModelEntry {
   model: string;
   /** 该模型允许附加的参考图上限。 */
   maxReferences: number;
+  /** 后端按协议与该模型推导出的能力；保存配置时忽略。 */
+  capabilities?: Capabilities;
 }
 
 /** 设置页按供应商拉模型 / 测试连接。 */
@@ -83,7 +89,11 @@ export interface PublicConfig {
 
 export interface Capabilities {
   modes: string[];
+  mask?: boolean;
+  maskFormat?: "alpha" | "binary";
   maxCount: number;
+  maxReferences?: number;
+  resolutions?: string[];
   ratios: string[];
   sizes: Record<string, [number, number]>;
   params: {

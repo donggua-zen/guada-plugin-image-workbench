@@ -124,10 +124,12 @@ const props = withDefaults(defineProps<{
   imageUrl: string;
   imageWidth?: number | null;
   imageHeight?: number | null;
+  maskFormat?: "alpha" | "binary";
   busy?: boolean;
 }>(), {
   imageWidth: null,
   imageHeight: null,
+  maskFormat: "alpha",
   busy: false,
 });
 
@@ -500,12 +502,48 @@ function redo() {
   redraw();
 }
 
+function exportBinaryMaskDataUrl(): string {
+  const canvas = canvasEl.value;
+  if (!canvas) return "";
+  const output = document.createElement("canvas");
+  output.width = canvas.width;
+  output.height = canvas.height;
+  const ctx = output.getContext("2d");
+  if (!ctx) return canvas.toDataURL("image/png");
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, output.width, output.height);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const stroke of strokes.value) {
+    const color = stroke.mode === "eraser" ? "#000000" : "#ffffff";
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = stroke.size;
+    if (stroke.points.length === 1) {
+      ctx.beginPath();
+      ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+      for (let index = 1; index < stroke.points.length; index += 1) {
+        ctx.lineTo(stroke.points[index].x, stroke.points[index].y);
+      }
+      ctx.stroke();
+    }
+  }
+  return output.toDataURL("image/png");
+}
+
 function submit() {
   if (!hasMask.value || props.busy) return;
   const canvas = canvasEl.value;
   if (!canvas) return;
   emit("submit", {
-    maskDataUrl: canvas.toDataURL("image/png"),
+    maskDataUrl:
+      props.maskFormat === "binary"
+        ? exportBinaryMaskDataUrl()
+        : canvas.toDataURL("image/png"),
     prompt: prompt.value.trim(),
   });
 }

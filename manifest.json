@@ -1,8 +1,8 @@
 {
   "id": "image-workbench",
   "name": "图片创作工作台",
-  "version": "0.2.1",
-  "description": "OpenAI 兼容生图工作台：文生图、图生图、参数面板与本地图库",
+  "version": "0.3.0",
+  "description": "OpenAI 兼容 / 阿里云百炼生图工作台：文生图、图生图、局部重绘、参数面板与本地图库",
   "author": "donggua-zen",
   "category": "user",
   "main": "index.js",

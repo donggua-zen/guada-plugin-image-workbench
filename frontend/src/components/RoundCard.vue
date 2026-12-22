@@ -35,7 +35,14 @@
           <div class="tile-actions">
             <span class="tile-size">{{ dimensionsLabel(tile.item) }}</span>
             <span class="tile-buttons">
-              <button type="button" class="tile-btn" aria-label="局部重绘" title="局部重绘" @click="emit('inpaint', round, tile.index)">
+              <button
+                v-if="canInpaint !== false"
+                type="button"
+                class="tile-btn"
+                aria-label="局部重绘"
+                title="局部重绘"
+                @click="emit('inpaint', round, tile.index)"
+              >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 3.5 6 6L9 21H3v-6L14.5 3.5Z"></path><path d="m13 5 6 6"></path></svg>
               </button>
               <button type="button" class="tile-btn" aria-label="查看大图" @click="emit('open-image', round, tile.index)">
@@ -146,6 +153,7 @@ import type { GalleryItem, GenerationRound, RoundBatch } from "../types";
 const props = defineProps<{
   round: GenerationRound;
   copied?: boolean;
+  canInpaint?: boolean;
   resolveUrl: (id: string) => string;
 }>();
 

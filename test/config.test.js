@@ -19,8 +19,8 @@ test("readConfig 空配置返回空供应商/模型与默认生成参数", () =>
   assert.equal(cfg.i2iTransport, "auto");
   assert.equal(cfg.maxConcurrency, 4);
   assert.equal(cfg.batchSize, 1);
-  assert.equal(clampInt("999", 120, 30, 300), 300);
-  assert.equal(clampInt("x", 120, 30, 300), 120);
+  assert.equal(clampInt("999", 120, 30, 600), 600);
+  assert.equal(clampInt("x", 120, 30, 600), 120);
 });
 
 test("并发与批次配置按范围夹取", () => {
@@ -50,6 +50,7 @@ test("同一宿主供应商可添加多次，只按配置 id 去重", () => {
     {
       id: "host:p1",
       kind: "host",
+      protocol: "openai-images",
       hostProviderId: "p1",
       name: "P1",
       baseUrl: "https://relay.test/v1",
@@ -57,6 +58,7 @@ test("同一宿主供应商可添加多次，只按配置 id 去重", () => {
     {
       id: "host:p1:second",
       kind: "host",
+      protocol: "openai-images",
       hostProviderId: "p1",
       name: "P1 二号",
       baseUrl: "",
@@ -64,6 +66,7 @@ test("同一宿主供应商可添加多次，只按配置 id 去重", () => {
     {
       id: "manual:m1",
       kind: "manual",
+      protocol: "openai-images",
       name: "M1",
       baseUrl: "https://manual.test/v1",
       apiKey: "sk-m1",
@@ -112,6 +115,7 @@ test("publicProviders 按宿主凭据计算状态且不泄露手动 Key", () => 
     {
       id: "host:p1",
       kind: "host",
+      protocol: "openai-images",
       name: "Saved",
       hostProviderId: "p1",
       baseUrl: "",
@@ -121,6 +125,7 @@ test("publicProviders 按宿主凭据计算状态且不泄露手动 Key", () => 
     {
       id: "host:p2",
       kind: "host",
+      protocol: "openai-images",
       name: "p2",
       hostProviderId: "p2",
       baseUrl: "",
@@ -130,6 +135,7 @@ test("publicProviders 按宿主凭据计算状态且不泄露手动 Key", () => 
     {
       id: "manual:m1",
       kind: "manual",
+      protocol: "openai-images",
       name: "M1",
       hostProviderId: "",
       baseUrl: "https://m1.test/v1",
@@ -138,6 +144,43 @@ test("publicProviders 按宿主凭据计算状态且不泄露手动 Key", () => 
     },
   ]);
   assert.equal(JSON.stringify(providers).includes("sk-secret"), false);
+});
+
+test("手动供应商协议归一化、参考图上限与超时上限", () => {
+  const cfg = readConfig({
+    timeoutSec: 9999,
+    imageProviders: [
+      {
+        id: "manual:ali",
+        kind: "manual",
+        protocol: "dashscope-images",
+        name: "阿里云百炼",
+        baseUrl: "https://dashscope.aliyuncs.com/",
+        apiKey: "sk-ali",
+      },
+      {
+        id: "manual:unknown",
+        kind: "manual",
+        protocol: "not-a-protocol",
+        baseUrl: "https://x.test/v1",
+      },
+    ],
+    imageModels: [
+      { providerConfigId: "manual:ali", model: "qwen-image-2.1-pro", maxReferences: 99 },
+      { providerConfigId: "manual:ali", model: "qwen-image-3.0-pro", maxReferences: 0 },
+    ],
+  });
+  assert.equal(cfg.timeoutSec, 600);
+  assert.equal(cfg.imageProviders[0].protocol, "dashscope-images");
+  assert.equal(cfg.imageProviders[0].baseUrl, "https://dashscope.aliyuncs.com");
+  assert.equal(cfg.imageProviders[1].protocol, "openai-images");
+  assert.deepEqual(
+    cfg.imageModels.map((entry) => entry.maxReferences),
+    [10, 1],
+  );
+  const view = publicProviders(cfg, []);
+  assert.equal(view[0].protocol, "dashscope-images");
+  assert.equal(JSON.stringify(view).includes("sk-ali"), false);
 });
 
 test("publicConfig 不包含任何供应商 Key", () => {

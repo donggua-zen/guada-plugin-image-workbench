@@ -98,6 +98,7 @@ test("saveSettings 保存供应商与模型，公共视图不泄露 Key", async 
       {
         id: "host:p1",
         kind: "host",
+        protocol: "openai-images",
         hostProviderId: "p1",
         name: "Host One",
         baseUrl: "",
@@ -105,6 +106,7 @@ test("saveSettings 保存供应商与模型，公共视图不泄露 Key", async 
       {
         id: "manual:m1",
         kind: "manual",
+        protocol: "openai-images",
         name: "Manual One",
         baseUrl: "https://m1.test/v1",
         apiKey: "sk-secret",

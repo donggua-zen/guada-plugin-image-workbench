@@ -149,7 +149,8 @@
                 </div>
                 <div class="wb-settings-field">
                   <label>请求超时（秒）</label>
-                  <GdInputNumber v-model="workflow.timeoutSec" :min="30" :max="300" />
+                  <GdInputNumber v-model="workflow.timeoutSec" :min="30" :max="600" />
+                  <small>同步请求等待上限；阿里云异步任务会轮询到完成，最长约 10 分钟。</small>
                 </div>
                 <div class="wb-settings-field">
                   <label>最大并发请求数</label>
@@ -305,8 +306,26 @@
                     <GdInput v-model="currentProvider.name" placeholder="例如 Agnes 中转" />
                   </div>
                   <div class="wb-settings-field">
+                    <label>接口协议</label>
+                    <GdSelect
+                      v-model="currentProvider.protocol"
+                      :options="protocolOptions"
+                      aria-label="图像接口协议"
+                    />
+                    <small>
+                      {{
+                        currentProvider.protocol === "dashscope-images"
+                          ? "阿里云百炼原生协议：支持 Qwen 2.0 同步与 3.0/2.1 异步任务。API 地址填百炼根域名或业务空间域名，不要带 /api/v1。"
+                          : "OpenAI 图像协议：/images/generations 与 /images/edits。"
+                      }}
+                    </small>
+                  </div>
+                  <div class="wb-settings-field">
                     <label>API 地址</label>
-                    <GdInput v-model="currentProvider.baseUrl" placeholder="https://api.example.com/v1" />
+                    <GdInput
+                      v-model="currentProvider.baseUrl"
+                      :placeholder="baseUrlPlaceholder(currentProvider.protocol)"
+                    />
                   </div>
                   <div class="wb-settings-field">
                     <label>API Key</label>
@@ -363,7 +382,7 @@
                         <GdInputNumber
                           v-model="entry.maxReferences"
                           :min="1"
-                          :max="8"
+                          :max="10"
                           size="small"
                           aria-label="最多参考图数量"
                         />
@@ -502,8 +521,23 @@
             <GdInput v-model="newProviderName" placeholder="例如 Agnes 中转" />
           </div>
           <div class="wb-provider-dialog-field">
+            <label>接口协议</label>
+            <GdSelect
+              v-model="newProviderProtocol"
+              :options="protocolOptions"
+              aria-label="新供应商图像接口协议"
+            />
+            <small>
+              {{
+                newProviderProtocol === "dashscope-images"
+                  ? "阿里云百炼：模型列表会走 compatible-mode，生图走 DashScope 原生协议。"
+                  : "OpenAI 图像兼容：使用 /images/generations 与 /images/edits。"
+              }}
+            </small>
+          </div>
+          <div class="wb-provider-dialog-field">
             <label>API 地址</label>
-            <GdInput v-model="newBaseUrl" placeholder="https://api.example.com/v1" />
+            <GdInput v-model="newBaseUrl" :placeholder="baseUrlPlaceholder(newProviderProtocol)" />
           </div>
           <div class="wb-provider-dialog-field">
             <label>API Key</label>
@@ -559,7 +593,11 @@
         </div>
         <GdInput v-model="modelPickerFilter" placeholder="筛选模型…" clearable />
         <p class="wb-model-picker-hint">
-          上游通常混有聊天、嵌入等模型，只勾选支持 /images/* 的生图模型。
+          {{
+            currentProvider?.protocol === "dashscope-images"
+              ? "上游会混有聊天等模型；当前协议已接入 qwen-image 系列（3.0 / 2.1 / 2.0），只勾选这些图像模型。"
+              : "上游通常混有聊天、嵌入等模型，只勾选支持 /images/* 的生图模型。"
+          }}
         </p>
         <p v-if="imageModelError" class="wb-model-picker-error" role="alert">{{ imageModelError }}</p>
         <div class="wb-model-picker-list">
@@ -608,6 +646,7 @@ import type {
   Capabilities,
   ImageModelEntry,
   ImageModelTarget,
+  ImageProtocol,
   ImageProviderConfig,
   ImageProviderDraft,
   Preferences,
@@ -673,9 +712,31 @@ const newModelId = ref("");
 const feedback = ref("");
 const invalid = ref(false);
 
+const protocolOptions: Array<{ label: string; value: ImageProtocol }> = [
+  { label: "OpenAI 图像兼容", value: "openai-images" },
+  { label: "阿里云百炼 · DashScope", value: "dashscope-images" },
+];
+const DEFAULT_OPENAI_BASE_URL = "https://api.example.com/v1";
+const DEFAULT_DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com";
+
+function baseUrlPlaceholder(protocol?: string): string {
+  return protocol === "dashscope-images"
+    ? DEFAULT_DASHSCOPE_BASE_URL
+    : DEFAULT_OPENAI_BASE_URL;
+}
+
+function defaultMaxReferences(protocol: string | undefined, model: string): number {
+  if (protocol === "dashscope-images") {
+    if (/^qwen-image-2\.1/i.test(model)) return 10;
+    if (/^qwen-image-(3\.0|2\.0)/i.test(model)) return 3;
+  }
+  return 1;
+}
+
 function toProviderView(provider: ImageProviderConfig): ProviderDraftView {
   return {
     ...provider,
+    protocol: provider.protocol || "openai-images",
     hostProviderId: provider.hostProviderId || "",
     baseUrl: provider.baseUrl || "",
     apiKey: "",
@@ -694,7 +755,7 @@ function syncFromSettings() {
     models.length,
     ...(props.settings?.imageModels || []).map((entry) => ({
       ...entry,
-      maxReferences: Math.max(1, Math.min(8, Number(entry.maxReferences) || 1)),
+      maxReferences: Math.max(1, Math.min(10, Number(entry.maxReferences) || 1)),
     })),
   );
   workflow.defaultSize = props.settings?.defaultSize || "1024x1024";
@@ -726,9 +787,15 @@ syncFromSettings();
 
 const isGeneral = computed(() => activeSection.value === "general");
 const isChat = computed(() => activeSection.value === "chat");
-const supportsSeed = computed(() => props.capabilities?.params.seed === true);
+const supportsSeed = computed(
+  () =>
+    props.capabilities?.params.seed === true ||
+    models.some((entry) => entry.capabilities?.params?.seed === true),
+);
 const supportsNegativePrompt = computed(
-  () => props.capabilities?.params.negativePrompt === true,
+  () =>
+    props.capabilities?.params.negativePrompt === true ||
+    models.some((entry) => entry.capabilities?.params?.negativePrompt === true),
 );
 
 function showGeneral() {
@@ -822,6 +889,7 @@ function toDraftProvider(provider: ProviderDraftView): ImageProviderDraft {
   return {
     id: provider.id,
     kind: "manual",
+    protocol: provider.protocol || "openai-images",
     name: provider.name,
     baseUrl: provider.baseUrl.trim(),
     ...(provider.apiKey.trim() ? { apiKey: provider.apiKey.trim() } : {}),
@@ -846,6 +914,8 @@ const catalogMatchesTarget = computed(() => {
   return (
     target.providerConfigId === provider.id &&
     String(config?.baseUrl || "") === provider.baseUrl.trim() &&
+    String(config?.protocol || "openai-images") ===
+      String(provider.protocol || "openai-images") &&
     String(config?.hostProviderId || "") === String(provider.hostProviderId || "")
   );
 });
@@ -941,7 +1011,12 @@ function addModelEntry(model: string): boolean {
   if (!providerId || !value) return false;
   const id = `${providerId}:${value}`;
   if (models.some((entry) => entry.id === id)) return false;
-  models.push({ id, providerConfigId: providerId, model: value, maxReferences: 1 });
+  models.push({
+    id,
+    providerConfigId: providerId,
+    model: value,
+    maxReferences: defaultMaxReferences(currentProvider.value?.protocol, value),
+  });
   return true;
 }
 
@@ -1035,6 +1110,7 @@ const addProviderOpen = ref(false);
 const newProviderKind = ref<"host" | "manual">("host");
 const newHostProviderId = ref("");
 const newProviderName = ref("");
+const newProviderProtocol = ref<ImageProtocol>("openai-images");
 const newBaseUrl = ref("");
 const newApiKey = ref("");
 const providerKindOptions = [
@@ -1076,6 +1152,7 @@ function openAddProvider() {
   addProviderOpen.value = true;
   newApiKey.value = "";
   newBaseUrl.value = "";
+  newProviderProtocol.value = "openai-images";
   const host = props.providers[0];
   newProviderKind.value = host ? "host" : "manual";
   newHostProviderId.value = host?.id || "";
@@ -1098,6 +1175,16 @@ watch(
   },
 );
 
+watch(newProviderProtocol, (protocol, previous) => {
+  const current = newBaseUrl.value.trim();
+  if (!current || current === baseUrlPlaceholder(previous)) {
+    newBaseUrl.value =
+      protocol === "dashscope-images"
+        ? DEFAULT_DASHSCOPE_BASE_URL
+        : "";
+  }
+});
+
 function addProvider() {
   if (newProviderKind.value === "host") {
     const host = props.providers.find((provider) => provider.id === newHostProviderId.value);
@@ -1107,6 +1194,7 @@ function addProvider() {
     providers.push({
       id,
       kind: "host",
+      protocol: "openai-images",
       name,
       hostProviderId: host.id,
       baseUrl: "",
@@ -1124,6 +1212,7 @@ function addProvider() {
     providers.push({
       id,
       kind: "manual",
+      protocol: newProviderProtocol.value,
       name,
       hostProviderId: "",
       baseUrl,
@@ -1242,14 +1331,14 @@ function save() {
       imageModels: models.map((entry) => ({
         providerConfigId: entry.providerConfigId,
         model: entry.model,
-        maxReferences: Math.max(1, Math.min(8, Number(entry.maxReferences) || 1)),
+        maxReferences: Math.max(1, Math.min(10, Number(entry.maxReferences) || 1)),
       })),
       defaultSize: workflow.defaultSize,
       storageDir: workflow.storageDir.trim(),
       chatToolEnabled: chatTool.enabled,
       chatToolModelId: chatTool.modelId,
       chatToolPrompt: chatTool.prompt.trim() || DEFAULT_CHAT_TOOL_PROMPT,
-      timeoutSec: Number(workflow.timeoutSec) || 120,
+      timeoutSec: Math.max(30, Math.min(600, Number(workflow.timeoutSec) || 120)),
       i2iTransport: workflow.i2iTransport as SettingsConfig["i2iTransport"],
       maxConcurrency: Math.max(1, Math.min(16, Number(workflow.maxConcurrency) || 4)),
       batchSize: Math.max(1, Math.min(maxCount.value, Number(workflow.batchSize) || 1)),

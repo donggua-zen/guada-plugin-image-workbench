@@ -6,6 +6,7 @@
 
 - OpenAI 兼容 `/images/generations` 文生图；
 - OpenAI 标准 `/images/edits` 图生图，兼容 Agnes 风格的 `generations.image` 回退；
+- 阿里云百炼 DashScope 原生协议（手动供应商可显式选择）：支持 Qwen-Image 系列文生图/图像编辑、多参考图、异步任务轮询与取消；`qwen-image-2.1` 支持黑白蒙版局部重绘；
 - 真实图库：本地持久化、搜索、删除、下载、作为参考图；
 - 异步任务队列 + SSE 阶段进度 + 取消；
 - Agent 模式（仅宿主开发模式显示，内部测试用）：只带一个 `generate_image` 工具、最小系统提示词的对话式生图，支持流式回复；
@@ -32,10 +33,16 @@ mklink /J D:\AI\ai_chat\plugins\image-workbench D:\AI\guada_plugins\guada-plugin
 打开 **图片创作 → 设置**，所有配置都在这一页：
 
 - 供应商列表：可添加多个宿主供应商和手动 API；点击某个供应商编辑它。
-- 手动供应商：名称、API 地址、API Key；每个手动供应商独立保存，Key 可单独清除。
+- 手动供应商：接口协议、名称、API 地址、API Key；每个手动供应商独立保存，Key 可单独清除。
+  - **OpenAI 图像兼容**：`/images/generations` 与 `/images/edits`，API 地址通常以 `/v1` 结尾。
+  - **阿里云百炼 · DashScope**：API 地址填 `https://dashscope.aliyuncs.com` 或业务空间域名
+    `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com`（不要带 `/api/v1` 或 `/compatible-mode/v1`）。
+    模型列表通过 `/compatible-mode/v1/models` 获取；生图按模型自动选择原生同步（`qwen-image-2.0`）
+    或异步任务（`qwen-image-3.0` / `2.1`）。当前该协议仅接入 `qwen-image` 系列，Wan 2.7 等其他模型暂不支持。
 - 图像模型：每个供应商单独管理；点「获取模型」从该供应商的弹窗中勾选后加入，
-  也可以直接输入模型 ID。
-- 默认尺寸、超时、图生图通道；
+  也可以直接输入模型 ID。DashScope 协议下新增模型会按型号给出参考图默认值
+  （2.1 为 10，3.0/2.0 为 3），实际仍按模型能力上限校验。
+- 默认尺寸、超时、图生图通道；超时上限 600 秒；阿里云异步任务会轮询到完成（最长约 10 分钟）。
 - 提示词优化模型；
 - Agent 模式文本模型（仅宿主开发模式显示；只列出支持 `tools` 的文本模型，系统提示词固定，不加载宿主技能/MCP/其他工具）。
 
@@ -52,8 +59,10 @@ manifest 不再提供宿主 `configSchema`，因此插件列表里没有单独�
 生图模型与提示词优化模型都在 **设置 → 创作设置** 中管理：
 
 - `imageProviders`：供应商配置列表，条目形如
-  `{ id, kind: "host"|"manual", hostProviderId?, name, baseUrl, apiKey? }`。
-- `imageModels`：模型条目列表，条目形如 `{ providerConfigId, model }`。
+  `{ id, kind: "host"|"manual", protocol?: "openai-images"|"dashscope-images", hostProviderId?, name, baseUrl, apiKey? }`。
+  缺省 `protocol` 为 `openai-images`；宿主供应商固定走 OpenAI 图像协议。
+- `imageModels`：模型条目列表，条目形如 `{ providerConfigId, model, maxReferences }`；
+  前端公共视图会附带按协议与模型推导出的 `capabilities`，保存时忽略该字段。
 - 工作台右侧「生成模型」下拉汇总所有供应商的模型，并显示 `供应商 · 模型`；
   切换后写入 `preferences.imageModelId`，刷新页面仍保持。
 - 生成时按选中模型所属供应商解析凭据：宿主供应商走 `ctx.providerHttp`，
@@ -152,7 +161,7 @@ npm test
 
 ```json
 {
-  "version": "0.2.1",
+  "version": "0.3.0",
   "buildId": "20261213-163639-941",
   "builtAt": "2026-12-13T08:36:39.941Z",
   "hash": "f19628d3b893b2fc"
@@ -183,10 +192,17 @@ node scripts/mock-image-server.js 18081
 
 ## 已知限制
 
-- 一期没有局部重绘/蒙版/ControlNet；UI 保留入口但禁用。
+- 局部重绘：OpenAI 图像协议走 `/images/edits` 的 image+mask；阿里云 DashScope 仅
+  `qwen-image-2.1` 系列支持，按“原图 + 黑白蒙版（白色=重绘区域）”两张图提交，
+  `qwen-image-3.0` / `2.0` 会隐藏入口并在后端拒绝。暂不支持 ControlNet。
+- 阿里云 DashScope 当前只接入 `qwen-image` 系列，未接入 Wan 2.7 / Z-Image / 2.1-turbo；
+  输出最高 2K（2048×2048 总像素），前端会隐藏 4K；`qwen-image-2.1` 的透明背景通过提示词控制，
+  不映射工作台的“背景”选项；`prompt_extend` / `enable_thinking` 暂未暴露开关，沿用服务端默认值。
 - 不做 OpenAI partial image 流式预览，只显示阶段进度。
-- OpenAI 标准不包含 `seed` / `negative_prompt`；工作台把它们作为可选扩展，需手动开启。
-- 不自动重试，避免重复计费；取消时上游可能仍计费。
+- OpenAI 标准不包含 `seed` / `negative_prompt`；工作台把它们作为可选扩展，需手动开启；
+  阿里云按模型能力发送（3.0/2.0 支持 negative_prompt，2.1 不支持）。
+- 不自动重试，避免重复计费；阿里云异步任务查询遇到临时 5xx 会继续轮询同一 task_id，
+  不会重建任务；取消时上游可能仍计费。
 - 目录图片暂不做缩略图，图库大时用 `loading="lazy"` 加载原图。
 - 侧栏图标当前由宿主统一显示拼图图标（`meta.icon` 尚未被 `GlobalSidebar` 消费）。
 - 全页工作台没有会话上下文，图库是插件级全局数据。

@@ -10,6 +10,7 @@ const { RoundStore } = require("./lib/rounds");
 const { AgentStore } = require("./lib/agent");
 const { AgentRunner } = require("./lib/agent-runner");
 const { ImageGenError, capabilities, generate, listModels, testConnection } = require("./lib/providers/openai-images");
+const dashscopeImages = require("./lib/providers/dashscope-images");
 const { getUpload } = require("./lib/uploads");
 const { registerRoutes } = require("./lib/routes");
 const templatesLib = require("./lib/templates");
@@ -17,11 +18,15 @@ const { createBatchPlan } = require("./lib/batches");
 const {
   clampInt,
   normalizeBaseUrl,
+  normalizeImageProtocol,
   normalizeProvider,
   normalizeProviders,
   normalizeImageModels,
   readConfig,
   DEFAULT_CHAT_TOOL_PROMPT,
+  DEFAULT_IMAGE_PROTOCOL,
+  MAX_TIMEOUT_SEC,
+  MAX_REFERENCES,
   MIN_MAX_CONCURRENCY,
   MAX_MAX_CONCURRENCY,
   DEFAULT_BATCH_SIZE,
@@ -120,6 +125,7 @@ class ImageWorkbenchPlugin {
 
   constructor(deps = {}) {
     this._provider = deps.provider || null;
+    this._dashscopeProvider = deps.dashscopeProvider || null;
     this._storeFactory = deps.storeFactory || ((dir) => new ImageStore(dir));
     this._jobsFactory = deps.jobsFactory || ((dir) => new JobManager(dir));
     this._roundsFactory = deps.roundsFactory || ((dir) => new RoundStore(dir));
@@ -139,8 +145,8 @@ class ImageWorkbenchPlugin {
     this.manifest = {
       id: PLUGIN_ID,
       name: "图片创作工作台",
-      version: "0.2.1",
-      description: "OpenAI 兼容生图工作台：文生图、图生图、参数面板与本地图库",
+      version: "0.3.0",
+      description: "OpenAI 兼容 / 阿里云百炼生图工作台：文生图、图生图、局部重绘、参数面板与本地图库",
       author: "donggua-zen",
       category: "user",
       main: "index.js",
@@ -279,7 +285,12 @@ class ImageWorkbenchPlugin {
     if (!model) throw new Error("没有可用的生图模型，请到图片创作 → 设置 添加模型");
     const prompt = String(args.prompt || "").trim();
     if (!prompt) throw new Error("prompt 不能为空");
-    const caps = this.provider.capabilities();
+    const modelProvider = (cfg.imageProviders || []).find(
+      (provider) => provider.id === model.providerConfigId,
+    );
+    const caps = modelProvider
+      ? this.capabilitiesFor(modelProvider, model)
+      : this.provider.capabilities();
     const prefs = this.getPreferencesSync();
     const ratio = pickString(args.ratio, caps.ratios, prefs.ratio || "1:1");
     const count = clampInt(args.count, prefs.count, 1, caps.maxCount || 4);
@@ -505,6 +516,52 @@ class ImageWorkbenchPlugin {
     return this._provider;
   }
 
+  get dashscopeProvider() {
+    if (!this._dashscopeProvider) {
+      this._dashscopeProvider = dashscopeImages;
+    }
+    return this._dashscopeProvider;
+  }
+
+  providerFor(providerConfig) {
+    const protocol = normalizeImageProtocol(providerConfig?.protocol);
+    if (protocol === "dashscope-images") return this.dashscopeProvider;
+    return this.provider;
+  }
+
+  capabilitiesFor(providerConfig, modelEntry) {
+    const adapter = this.providerFor(providerConfig);
+    const model =
+      typeof modelEntry === "string" ? modelEntry : modelEntry?.model || "";
+    // 兼容测试注入的 provider.capabilities() 不接受参数
+    return adapter.capabilities({ model });
+  }
+
+  activeCapabilities(cfg, prefs = null) {
+    const entries = Array.isArray(cfg?.imageModels) ? cfg.imageModels : [];
+    if (!entries.length) return this.provider.capabilities();
+    const preferredId = String(prefs?.imageModelId || "").trim();
+    const selected =
+      entries.find((entry) => entry.id === preferredId) || entries[0];
+    const provider = (cfg.imageProviders || []).find(
+      (item) => item.id === selected.providerConfigId,
+    );
+    if (!provider) return this.provider.capabilities();
+    return this.capabilitiesFor(provider, selected);
+  }
+
+  imageModelsView(cfg) {
+    const providers = new Map(
+      (cfg.imageProviders || []).map((provider) => [provider.id, provider]),
+    );
+    return (cfg.imageModels || []).map((entry) => {
+      const provider = providers.get(entry.providerConfigId);
+      return provider
+        ? { ...entry, capabilities: this.capabilitiesFor(provider, entry) }
+        : { ...entry };
+    });
+  }
+
   async readConfig() {
     const raw = (await this.ctx.storage.getData()) || {};
     return readConfig(raw);
@@ -513,9 +570,13 @@ class ImageWorkbenchPlugin {
   /** 把设置页草稿供应商归一化为可解析的配置。 */
   normalizeProviderDraft(raw, cfg) {
     if (!raw || typeof raw !== "object") return null;
+    const rawId = String(raw.id || "").trim();
+    const saved = rawId
+      ? (cfg?.imageProviders || []).find((provider) => provider.id === rawId)
+      : null;
     if (raw.kind === "host") {
       const hostProviderId = String(raw.hostProviderId || "").trim();
-      const id = String(raw.id || "").trim();
+      const id = rawId;
       return normalizeProvider({
         id: id.startsWith("host:")
           ? id
@@ -527,10 +588,11 @@ class ImageWorkbenchPlugin {
       });
     }
     if (raw.kind === "manual") {
-      const id = String(raw.id || "").trim();
+      const id = rawId;
       return normalizeProvider({
         kind: "manual",
         id: id.startsWith("manual:") ? id : `manual:${randomUUID()}`,
+        protocol: raw.protocol || saved?.protocol,
         name: raw.name,
         baseUrl: raw.baseUrl,
         apiKey: raw.apiKey,
@@ -607,10 +669,10 @@ class ImageWorkbenchPlugin {
     }
   }
 
-  buildSettingsView(cfg, providersView) {
+  buildSettingsView(cfg, providersView, imageModelsView = cfg.imageModels) {
     return {
       imageProviders: providersView,
-      imageModels: cfg.imageModels,
+      imageModels: imageModelsView,
       defaultSize: cfg.defaultSize,
       storageDir: cfg.storageDir,
       chatToolEnabled: cfg.chatToolEnabled,
@@ -637,9 +699,10 @@ class ImageWorkbenchPlugin {
   async publicState(cfg) {
     const hostProviders = await this.listProviders();
     const providersView = publicProviders(cfg, hostProviders);
+    const imageModels = this.imageModelsView(cfg);
     return {
-      config: publicConfig(cfg, providersView),
-      settings: this.buildSettingsView(cfg, providersView),
+      config: { ...publicConfig(cfg, providersView), imageModels },
+      settings: this.buildSettingsView(cfg, providersView, imageModels),
       providers: hostProviders,
     };
   }
@@ -680,6 +743,7 @@ class ImageWorkbenchPlugin {
         const provider = {
           id,
           kind: "host",
+          protocol: DEFAULT_IMAGE_PROTOCOL,
           hostProviderId,
           name: String(raw.name || previous?.name || host?.name || hostProviderId).trim(),
           baseUrl: normalizeBaseUrl(raw.baseUrl),
@@ -706,6 +770,7 @@ class ImageWorkbenchPlugin {
         const provider = {
           id,
           kind: "manual",
+          protocol: normalizeImageProtocol(raw.protocol || previous?.protocol),
           name: String(raw.name || previous?.name || "手动供应商").trim(),
           baseUrl,
           ...(apiKey ? { apiKey } : {}),
@@ -741,7 +806,7 @@ class ImageWorkbenchPlugin {
         : before.defaultSize;
     const timeoutSec =
       source.timeoutSec !== undefined
-        ? clampInt(source.timeoutSec, 120, 30, 300)
+        ? clampInt(source.timeoutSec, 120, 30, MAX_TIMEOUT_SEC)
         : before.timeoutSec;
     const i2iTransport =
       source.i2iTransport !== undefined &&
@@ -822,12 +887,15 @@ class ImageWorkbenchPlugin {
 
     const cfg = await this.readConfig();
     const nextPreferences = this.reconcilePreferences(
-      this.normalizePreferences({
-        ...this.getPreferencesSync(),
-        ...(args.preferences && typeof args.preferences === "object"
-          ? args.preferences
-          : {}),
-      }),
+      this.normalizePreferences(
+        {
+          ...this.getPreferencesSync(),
+          ...(args.preferences && typeof args.preferences === "object"
+            ? args.preferences
+            : {}),
+        },
+        this.activeCapabilities(cfg, args.preferences || this.getPreferencesSync()),
+      ),
       cfg,
     );
     this.preferences = nextPreferences;
@@ -850,10 +918,11 @@ class ImageWorkbenchPlugin {
     await this.ensureReady();
     const cfg = await this.readConfig();
     const state = await this.publicState(cfg);
+    const prefs = this.getPreferencesSync();
     return {
       ...state,
-      capabilities: this.provider.capabilities(),
-      preferences: this.getPreferencesSync(),
+      capabilities: this.activeCapabilities(cfg, prefs),
+      preferences: prefs,
       gallery: this.store.stats(),
       jobs: this.jobs.listActive(),
       agent: this.publicAgentThread(),
@@ -1148,16 +1217,16 @@ class ImageWorkbenchPlugin {
       prefs,
       imageModel,
       imageProvider,
+      provider: this.providerFor(imageProvider),
       transport: resolveTransport(this.ctx, imageProvider),
-      caps: this.provider.capabilities(),
+      caps: this.capabilitiesFor(imageProvider, imageModel),
     };
   }
 
   async startGeneration(args = {}) {
     await this.ensureReady();
-    const { cfg, prefs, imageModel, transport, caps } = await this.resolveImageTarget(
-      String(args.imageModelId || "").trim(),
-    );
+    const { cfg, prefs, imageModel, transport, provider, caps } =
+      await this.resolveImageTarget(String(args.imageModelId || "").trim());
 
     const mode = args.mode === "image" ? "image" : "text";
     const prompt = String(args.prompt || "").trim();
@@ -1169,7 +1238,12 @@ class ImageWorkbenchPlugin {
     const size = String(args.size || defaultSize || "1024x1024").trim();
     if (!SIZE_PATTERN.test(size)) throw new Error(`尺寸格式不对：${size}`);
 
-    const count = clampInt(args.count, prefs.count, 1, MAX_COUNT);
+    const count = clampInt(
+      args.count,
+      prefs.count,
+      1,
+      Math.min(MAX_COUNT, Number(caps.maxCount) || MAX_COUNT),
+    );
     const effectiveBatchSize = Math.min(
       MAX_BATCH_SIZE,
       Math.max(1, Number(cfg.batchSize) || DEFAULT_BATCH_SIZE),
@@ -1184,7 +1258,11 @@ class ImageWorkbenchPlugin {
       clampNumber(args.compression, prefs.compression, 0, 100),
     );
 
-    const maxReferences = clampInt(imageModel.maxReferences, 1, 1, 8);
+    const maxReferences = Math.min(
+      MAX_REFERENCES,
+      clampInt(imageModel.maxReferences, 1, 1, MAX_REFERENCES),
+      clampInt(caps.maxReferences, MAX_REFERENCES, 1, MAX_REFERENCES),
+    );
     let references = [];
     if (mode === "image") {
       references = await this.loadReferences(args);
@@ -1194,8 +1272,12 @@ class ImageWorkbenchPlugin {
       }
     }
 
-    const sendSeed = args.sendSeed === true || prefs.sendSeed === true;
-    const sendNegative = args.sendNegative === true || prefs.sendNegative === true;
+    const sendSeed =
+      caps.params?.seed === true &&
+      (args.sendSeed === true || prefs.sendSeed === true);
+    const sendNegative =
+      caps.params?.negativePrompt === true &&
+      (args.sendNegative === true || prefs.sendNegative === true);
     let seed = null;
     if (sendSeed) {
       const parsed = Number(args.seed);
@@ -1206,7 +1288,10 @@ class ImageWorkbenchPlugin {
 
     const model = imageModel.model;
     const negativePrompt = String(args.negativePrompt || "").trim();
-    const timeoutMs = Math.max(30000, Math.min(300000, cfg.timeoutSec * 1000));
+    const timeoutMs = Math.max(
+      30000,
+      Math.min(MAX_TIMEOUT_SEC * 1000, cfg.timeoutSec * 1000),
+    );
     const parentId = references[0]?.galleryId || null;
     const skipRound = args.skipRound === true;
 
@@ -1257,6 +1342,7 @@ class ImageWorkbenchPlugin {
       model,
       providerConfigId: imageModel.providerConfigId,
       transport,
+      provider,
       size,
       ratio,
       quality,
@@ -1384,10 +1470,9 @@ class ImageWorkbenchPlugin {
       );
     }
 
-    const { cfg, prefs, imageModel, transport, caps } = await this.resolveImageTarget(
-      String(args.imageModelId || "").trim(),
-    );
-    if (caps.mask === false) throw new Error("当前协议不支持局部重绘");
+    const { cfg, prefs, imageModel, transport, provider, caps } =
+      await this.resolveImageTarget(String(args.imageModelId || "").trim());
+    if (caps.mask === false) throw new Error("当前模型或协议不支持局部重绘");
     const prompt =
       String(args.prompt || "").trim() ||
       String(source.prompt || "").trim() ||
@@ -1402,7 +1487,10 @@ class ImageWorkbenchPlugin {
     // 请求端用 auto 让上游沿用底图比例；轮次展示沿用底图尺寸。
     const requestSize = "auto";
     const displaySize = String(source.size || "").trim() || "auto";
-    const timeoutMs = Math.max(30000, Math.min(300000, cfg.timeoutSec * 1000));
+    const timeoutMs = Math.max(
+      30000,
+      Math.min(MAX_TIMEOUT_SEC * 1000, cfg.timeoutSec * 1000),
+    );
 
     // 保留蒙版供失败批次重试；写盘失败不阻断首次生成，只是重试入口不可用。
     let maskFile = null;
@@ -1483,6 +1571,7 @@ class ImageWorkbenchPlugin {
             model: imageModel.model,
             providerConfigId: imageModel.providerConfigId,
             transport,
+            provider,
             size: requestSize,
             ratio: round.ratio,
             quality,
@@ -1541,6 +1630,7 @@ class ImageWorkbenchPlugin {
     );
     if (!imageProvider) throw new Error("供应商配置已不存在，无法重试");
     const transport = resolveTransport(this.ctx, imageProvider);
+    const provider = this.providerFor(imageProvider);
     const references =
       round.mode === "image" ? await this.loadReferences({ references: round.references }) : [];
     if (round.mode === "image" && !references.length) {
@@ -1564,7 +1654,10 @@ class ImageWorkbenchPlugin {
       throw new Error("该批次已开始重试");
     }
 
-    const timeoutMs = Math.max(30000, Math.min(300000, cfg.timeoutSec * 1000));
+    const timeoutMs = Math.max(
+      30000,
+      Math.min(MAX_TIMEOUT_SEC * 1000, cfg.timeoutSec * 1000),
+    );
     const requestSize = round.operation === "inpaint" ? "auto" : round.size;
     this.rounds.updateBatch(roundId, batchIndex, {
       status: "queued",
@@ -1621,6 +1714,7 @@ class ImageWorkbenchPlugin {
               model: round.model,
               providerConfigId: round.providerConfigId,
               transport,
+              provider,
               size: requestSize,
               ratio: round.ratio,
               quality: round.quality,
@@ -1679,6 +1773,7 @@ class ImageWorkbenchPlugin {
       model,
       providerConfigId,
       transport,
+      provider: batchProvider,
       size,
       ratio,
       quality,
@@ -1696,6 +1791,7 @@ class ImageWorkbenchPlugin {
       operation,
       maskBuffer,
     } = context;
+    const provider = batchProvider || this.provider;
     const batchLabel = `第 ${batchIndex + 1}/${batchTotal} 批`;
     const startedAt = Date.now();
     const roundBefore = roundId ? this.rounds.get(roundId) : null;
@@ -1776,7 +1872,7 @@ class ImageWorkbenchPlugin {
       let result = null;
       for (let attempt = 1; ; attempt += 1) {
         try {
-          result = await this.provider.generate(requestPayload, {
+          result = await provider.generate(requestPayload, {
             onProgress: (patch) =>
               progress({
                 ...patch,
@@ -2120,11 +2216,12 @@ class ImageWorkbenchPlugin {
     );
     try {
       const transport = resolveTransport(this.ctx, target);
-      const cacheKey = `${target.id}|${transport.baseUrl}`;
+      const adapter = this.providerFor(target);
+      const cacheKey = `${target.id}|${target.protocol || DEFAULT_IMAGE_PROTOCOL}|${transport.baseUrl}`;
       if (this._modelCache && this._modelCache.key === cacheKey && Date.now() - this._modelCache.at < 5 * 60 * 1000) {
         return { ...this._modelCache.value, cached: true };
       }
-      const result = await this.provider.listModels({
+      const result = await adapter.listModels({
         baseUrl: transport.baseUrl,
         apiKey: transport.apiKey,
         headers: transport.headers,
@@ -2148,7 +2245,8 @@ class ImageWorkbenchPlugin {
     const cfg = await this.readConfig();
     const target = this.resolveProvider(cfg, args);
     const transport = resolveTransport(this.ctx, target);
-    return this.provider.testConnection({
+    const adapter = this.providerFor(target);
+    return adapter.testConnection({
       baseUrl: transport.baseUrl,
       apiKey: transport.apiKey,
       headers: transport.headers,
@@ -2362,8 +2460,9 @@ class ImageWorkbenchPlugin {
   async savePreferences(args = {}) {
     await this.ensureReady();
     const cfg = await this.readConfig();
+    const merged = { ...this.getPreferencesSync(), ...(args || {}) };
     const next = this.reconcilePreferences(
-      this.normalizePreferences({ ...this.getPreferencesSync(), ...(args || {}) }),
+      this.normalizePreferences(merged, this.activeCapabilities(cfg, merged)),
       cfg,
     );
     this.preferences = next;
@@ -2371,16 +2470,20 @@ class ImageWorkbenchPlugin {
     return next;
   }
 
-  normalizePreferences(raw = {}) {
-    const caps = this.provider.capabilities();
+  normalizePreferences(raw = {}, capsOverride = null) {
+    const caps = capsOverride || this.provider.capabilities();
+    const resolutions = Array.isArray(caps.resolutions) && caps.resolutions.length
+      ? caps.resolutions
+      : ["1K", "2K", "4K"];
+    const maxCount = Math.min(MAX_COUNT, Number(caps.maxCount) || MAX_COUNT);
     return {
       ratio: pickString(raw.ratio, caps.ratios, DEFAULT_PREFERENCES.ratio),
       resolution: pickString(
         raw.resolution,
-        ["1K", "2K", "4K"],
+        resolutions,
         DEFAULT_PREFERENCES.resolution,
       ),
-      count: clampInt(raw.count, DEFAULT_PREFERENCES.count, 1, MAX_COUNT),
+      count: clampInt(raw.count, DEFAULT_PREFERENCES.count, 1, maxCount),
       quality: pickString(raw.quality, caps.params.quality, DEFAULT_PREFERENCES.quality),
       background: pickString(raw.background, caps.params.background, DEFAULT_PREFERENCES.background),
       outputFormat: pickString(raw.outputFormat, caps.params.outputFormat, DEFAULT_PREFERENCES.outputFormat),

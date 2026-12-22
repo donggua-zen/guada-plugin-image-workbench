@@ -108,6 +108,7 @@ const bootstrapPayload = {
       {
         id: "host:p1",
         kind: "host",
+        protocol: "openai-images",
         name: "Provider One",
         hostProviderId: "p1",
         baseUrl: "",
@@ -117,9 +118,20 @@ const bootstrapPayload = {
       {
         id: "manual:m1",
         kind: "manual",
+        protocol: "openai-images",
         name: "Manual One",
         hostProviderId: "",
         baseUrl: "https://manual.example.test/v1",
+        hasApiKey: true,
+        available: true,
+      },
+      {
+        id: "manual:ali",
+        kind: "manual",
+        protocol: "dashscope-images",
+        name: "Aliyun",
+        hostProviderId: "",
+        baseUrl: "https://dashscope.aliyuncs.com",
         hasApiKey: true,
         available: true,
       },
@@ -134,6 +146,68 @@ const bootstrapPayload = {
         id: "manual:m1:manual-image",
         providerConfigId: "manual:m1",
         model: "manual-image",
+      },
+      {
+        id: "manual:ali:qwen-image-2.1-pro",
+        providerConfigId: "manual:ali",
+        model: "qwen-image-2.1-pro",
+        maxReferences: 10,
+        capabilities: {
+          modes: ["text", "image"],
+          mask: true,
+          maskFormat: "binary",
+          maxCount: 4,
+          maxReferences: 10,
+          resolutions: ["1K", "2K"],
+          ratios: ["1:1", "4:3", "16:9", "3:4", "9:16"],
+          sizes: {
+            "1:1": [1024, 1024],
+            "4:3": [1152, 864],
+            "16:9": [1280, 720],
+            "3:4": [864, 1152],
+            "9:16": [720, 1280],
+          },
+          params: {
+            quality: ["auto"],
+            background: ["auto"],
+            outputFormat: ["png"],
+            compression: false,
+            moderation: ["auto"],
+            seed: true,
+            negativePrompt: false,
+          },
+        },
+      },
+      {
+        id: "manual:ali:qwen-image-3.0-pro",
+        providerConfigId: "manual:ali",
+        model: "qwen-image-3.0-pro",
+        maxReferences: 3,
+        capabilities: {
+          modes: ["text", "image"],
+          mask: false,
+          maskFormat: "alpha",
+          maxCount: 4,
+          maxReferences: 3,
+          resolutions: ["1K", "2K"],
+          ratios: ["1:1", "4:3", "16:9", "3:4", "9:16"],
+          sizes: {
+            "1:1": [1024, 1024],
+            "4:3": [1152, 864],
+            "16:9": [1280, 720],
+            "3:4": [864, 1152],
+            "9:16": [720, 1280],
+          },
+          params: {
+            quality: ["auto"],
+            background: ["auto"],
+            outputFormat: ["png"],
+            compression: false,
+            moderation: ["auto"],
+            seed: true,
+            negativePrompt: true,
+          },
+        },
       },
     ],
     defaultSize: "1024x1024",
@@ -337,7 +411,9 @@ win.__GuaDaShared__ = {
   pluginApi: {
     baseURL: "/api/v1",
     call: async (_pluginId, method, _args) => {
-      if (method === "bootstrap") return bootstrapPayload;
+      if (method === "bootstrap") {
+        return { ...bootstrapPayload, settings: bootstrapPayload.settings || bootstrapPayload.config };
+      }
       if (method === "list_rounds") {
         return { rounds: [roundOne], total: 25, limit: 20 };
       }
@@ -526,11 +602,14 @@ if (ratioValues.length !== 5) throw new Error("expected 5 ratio choices");
 const modelGroupTitles = Array.from(root.querySelectorAll(".model-group-title")).map(
   (el) => (el.textContent || "").trim(),
 );
-if (JSON.stringify(modelGroupTitles) !== JSON.stringify(["Provider One", "Manual One"])) {
+if (
+  JSON.stringify(modelGroupTitles) !==
+  JSON.stringify(["Provider One", "Manual One", "Aliyun"])
+) {
   throw new Error(`model groups did not render by provider: ${modelGroupTitles.join(",")}`);
 }
 const modelGroupRows = Array.from(root.querySelectorAll(".model-group .model-row"));
-if (modelGroupRows.length !== 2) throw new Error("model rows did not render inside groups");
+if (modelGroupRows.length !== 4) throw new Error("model rows did not render inside groups");
 if ((modelGroupRows[0].querySelector(".menu-label")?.textContent || "").trim() !== "gpt-image-test") {
   throw new Error("model group row should only show the model name");
 }
@@ -733,6 +812,47 @@ if (eventSources.filter((source) => String(source.url).includes("round-events"))
   throw new Error("multiple active rounds should still share one global event source");
 }
 
+const aliyun21 = root.querySelector('[data-model="qwen-image-2.1-pro"]');
+if (!aliyun21) throw new Error("Aliyun qwen-image-2.1-pro model row did not render");
+aliyun21.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 20));
+let resolutionValues = Array.from(root.querySelectorAll("[data-resolution]")).map((el) =>
+  el.getAttribute("data-resolution"),
+);
+if (JSON.stringify(resolutionValues) !== JSON.stringify(["1K", "2K"])) {
+  throw new Error(`DashScope resolutions should hide 4K, got ${resolutionValues.join(",")}`);
+}
+if (!root.querySelector('.tile-btn[aria-label="局部重绘"]')) {
+  throw new Error("qwen-image-2.1-pro should show local repaint button");
+}
+if (!(root.querySelector("#modelLabel")?.textContent || "").includes("qwen-image-2.1-pro")) {
+  throw new Error("model label should switch to qwen-image-2.1-pro");
+}
+
+const aliyun30 = root.querySelector('[data-model="qwen-image-3.0-pro"]');
+if (!aliyun30) throw new Error("Aliyun qwen-image-3.0-pro model row did not render");
+aliyun30.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 20));
+resolutionValues = Array.from(root.querySelectorAll("[data-resolution]")).map((el) =>
+  el.getAttribute("data-resolution"),
+);
+if (JSON.stringify(resolutionValues) !== JSON.stringify(["1K", "2K"])) {
+  throw new Error(`qwen-image-3.0-pro resolutions mismatch: ${resolutionValues.join(",")}`);
+}
+if (root.querySelector('.tile-btn[aria-label="局部重绘"]')) {
+  throw new Error("qwen-image-3.0-pro should hide local repaint button");
+}
+
+const gptModelRow = root.querySelector('[data-model="gpt-image-test"]');
+gptModelRow.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 20));
+resolutionValues = Array.from(root.querySelectorAll("[data-resolution]")).map((el) =>
+  el.getAttribute("data-resolution"),
+);
+if (JSON.stringify(resolutionValues) !== JSON.stringify(["1K", "2K", "4K"])) {
+  throw new Error(`OpenAI model should expose 4K resolution, got ${resolutionValues.join(",")}`);
+}
+
 const typeButton = root.querySelector("#typeBtn");
 if (!typeButton) throw new Error("type button did not render");
 typeButton.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
@@ -774,5 +894,35 @@ if (prodErrors.length) {
   throw new Error(`Vue warnings in production mode: ${prodErrors.slice(0, 3).join(" | ")}`);
 }
 prodApp.unmount();
+
+win.localStorage.setItem("image-workbench:view", "settings");
+const settingsApp = Vue.createApp(registered.default);
+const settingsErrors = [];
+settingsApp.config.warnHandler = (message) => settingsErrors.push(message);
+registerStubs(settingsApp);
+settingsApp.mount(win.document.getElementById("app"));
+await new Promise((resolve) => setTimeout(resolve, 300));
+const settingsRoot = win.document.getElementById("app");
+const aliyunNav = Array.from(settingsRoot.querySelectorAll(".wb-provider")).find((el) =>
+  (el.textContent || "").includes("Aliyun"),
+);
+if (!aliyunNav) {
+  throw new Error(
+    `Aliyun provider did not render in settings sidebar: ${(settingsRoot.textContent || "").slice(0, 300)}`,
+  );
+}
+aliyunNav.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 20));
+const settingsText = settingsRoot.textContent || "";
+if (!settingsText.includes("接口协议")) {
+  throw new Error("settings provider form should render protocol field");
+}
+if (!settingsText.includes("阿里云百炼原生协议")) {
+  throw new Error("DashScope provider form should render DashScope protocol hint");
+}
+if (settingsErrors.length) {
+  throw new Error(`Vue warnings in settings view: ${settingsErrors.slice(0, 3).join(" | ")}`);
+}
+settingsApp.unmount();
 
 console.log("frontend smoke OK");
