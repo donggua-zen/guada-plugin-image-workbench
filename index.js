@@ -6,7 +6,7 @@ const { randomUUID } = require("node:crypto");
 const { ImageStore, writeJsonAtomic } = require("./lib/store");
 const { readImageSize } = require("./lib/image-meta");
 const { JobManager } = require("./lib/jobs");
-const { RoundStore } = require("./lib/rounds");
+const { RoundStore, normalizeRoundReferences } = require("./lib/rounds");
 const { AgentStore } = require("./lib/agent");
 const { AgentRunner } = require("./lib/agent-runner");
 const { ImageGenError, capabilities, generate, listModels, testConnection } = require("./lib/providers/openai-images");
@@ -145,7 +145,7 @@ class ImageWorkbenchPlugin {
     this.manifest = {
       id: PLUGIN_ID,
       name: "图片创作工作台",
-      version: "0.3.0",
+      version: "0.4.0",
       description: "OpenAI 兼容 / 阿里云百炼生图工作台：文生图、图生图、局部重绘、参数面板与本地图库",
       author: "donggua-zen",
       category: "user",
@@ -1041,12 +1041,8 @@ class ImageWorkbenchPlugin {
     const images = (round.imageIds || [])
       .map((id) => this.store.get(id))
       .filter(Boolean);
-    const references = Array.isArray(round.references)
-      ? round.references
-      : round.reference
-        ? [round.reference]
-        : [];
-    return { ...round, reference: round.reference || references[0] || null, references, images };
+    const references = normalizeRoundReferences(round.references, round.reference);
+    return { ...round, reference: references[0] || null, references, images };
   }
 
   async listRounds(args = {}) {
@@ -1232,6 +1228,15 @@ class ImageWorkbenchPlugin {
     const prompt = String(args.prompt || "").trim();
     if (!prompt) throw new Error("请先写下画面描述");
     if (prompt.length > MAX_PROMPT) throw new Error(`画面描述过长（上限 ${MAX_PROMPT} 字）`);
+    if (
+      mode !== "image" &&
+      normalizeRoundReferences(args.references, {
+        uploadId: args.referenceUploadId,
+        galleryId: args.referenceGalleryId,
+      }).length
+    ) {
+      throw new Error("已添加参考图，请使用图生图模式");
+    }
 
     const ratio = pickString(args.ratio, caps.ratios, prefs.ratio);
     const defaultSize = caps.sizes[ratio] ? caps.sizes[ratio].join("x") : cfg.defaultSize;

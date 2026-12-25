@@ -800,7 +800,25 @@
 }
 
 .round-prompt {
+  min-width: 0;
+}
+
+.round-prompt-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.round-prompt-content {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 提示词先占满两行；参数只覆盖第二行末尾，不压缩第一行的宽度。 */
+.round-prompt-lines {
   position: relative;
+  min-height: 52px;
 }
 
 .round-prompt p,
@@ -814,16 +832,124 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.round-reference {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 100%;
+}
+
+.round-reference-stack {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 4px 2px;
+}
+
+.conversation .round-reference-thumb {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 42px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--c-border);
+  border-radius: 5px;
+  background: var(--c-pill) !important;
+  box-shadow: 0 0 0 2px var(--c-bg);
+  color: var(--c-text-3);
+  cursor: zoom-in;
+  transform: rotate(-6deg);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.round-reference-thumb + .round-reference-thumb {
+  margin-left: -17px;
+  transform: rotate(5deg);
+}
+
+.round-reference-thumb:nth-child(3) {
+  transform: rotate(-3deg);
+}
+
+.conversation .round-reference-thumb:hover:not(:disabled),
+.conversation .round-reference-thumb:focus-visible {
+  z-index: 4 !important;
+  border-color: var(--c-accent);
+  transform: translateY(-2px) rotate(0deg);
+}
+
+.round-reference-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.round-reference-index {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  min-width: 12px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 9px;
+  line-height: 12px;
+  text-align: center;
+}
+
+.round-reference-missing {
+  width: 20px;
+  height: 20px;
+}
+
+.conversation .round-reference-more {
+  flex: none;
+  height: 28px;
+  min-width: 28px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  background: var(--c-pill) !important;
+  color: var(--c-text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conversation .round-reference-more:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent);
+}
+
+.round-reference-notice {
+  display: block;
+  color: var(--gd-color-danger, #c44455);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.conversation .round-reference-thumb.is-missing,
+.conversation .round-reference-warning .round-reference-thumb {
+  border-color: color-mix(in srgb, var(--gd-color-danger, #c44455) 55%, var(--c-border));
+  color: var(--gd-color-danger, #c44455);
 }
 
 .round-meta {
   position: absolute;
+  z-index: 1;
+  top: 26px;
   right: 0;
-  bottom: 0;
-  height: 26px;
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 26px;
+  max-width: calc(100% - 28px);
   padding-left: 10px;
   background: var(--c-bg);
   font-size: 11px;
@@ -835,11 +961,23 @@
 .round-meta::before {
   content: "";
   position: absolute;
-  right: 100%;
   top: 0;
-  width: 64px;
+  right: 100%;
+  width: 28px;
   height: 100%;
   background: linear-gradient(90deg, transparent, var(--c-bg));
+  pointer-events: none;
+}
+
+.round-meta > span {
+  flex: none;
+}
+
+.round-meta .round-model {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .round-meta .sep {
@@ -1095,7 +1233,65 @@
   overflow-wrap: anywhere;
 }
 
-/* generating round: aurora gradient placeholder */
+/* Image slots inherit their batch status; only running slots animate. */
+.generation-tile {
+  background: var(--c-pill);
+  box-shadow: inset 0 0 0 1px var(--c-border);
+}
+
+.generation-tile-status {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 12px);
+  padding: 3px 6px;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c-surface) 92%, transparent);
+  color: var(--c-text-2);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.generation-tile-status i {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+.generation-tile-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.generation-tile[data-tile-status="running"] .generation-tile-status {
+  border-color: color-mix(in srgb, var(--c-accent) 25%, var(--c-border));
+  color: var(--c-accent);
+}
+
+.generation-tile[data-tile-status="running"] .generation-tile-status i {
+  animation: tileStatusPulse 1.4s ease-in-out infinite;
+}
+
+.generation-tile[data-tile-status="cancelled"] .generation-tile-status {
+  color: var(--c-text-3);
+}
+
+.generation-tile[data-tile-status="failed"] .generation-tile-status,
+.generation-tile[data-tile-status="interrupted"] .generation-tile-status {
+  color: var(--gd-color-danger, #c44455);
+}
+
 .aurora-tile {
   background: color-mix(in srgb, var(--c-accent) 6%, var(--c-surface));
   box-shadow: inset 0 0 0 1px var(--c-border);
@@ -1147,28 +1343,14 @@
 .round-images .tile:nth-child(3) .aurora-blob { animation-delay: -4s; }
 .round-images .tile:nth-child(4) .aurora-blob { animation-delay: -6s; }
 
-@media (prefers-reduced-motion: reduce) {
-  .aurora-blob { animation: none; }
-}
-
-.gen-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--c-accent);
-}
-
-.gen-label i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--c-accent);
-  animation: genPulse 1.4s ease-in-out infinite;
-}
-
-@keyframes genPulse {
+@keyframes tileStatusPulse {
   0%, 100% { opacity: 0.4; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-blob,
+  .generation-tile[data-tile-status="running"] .generation-tile-status i { animation: none; }
 }
 
 /* plugin-only states */
@@ -1203,6 +1385,34 @@
 
   .composer {
     width: calc(100% - 24px);
+  }
+
+  .round-prompt-body {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .round-prompt-content {
+    flex: 1 1 180px;
+  }
+
+  .round-prompt-lines {
+    min-height: 0;
+  }
+
+  .round-meta {
+    position: static;
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 20px;
+    max-width: 100%;
+    margin-top: 2px;
+    padding-left: 0;
+    background: none;
+  }
+
+  .round-meta::before {
+    content: none;
   }
 }
 

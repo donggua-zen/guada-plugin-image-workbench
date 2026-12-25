@@ -78,11 +78,13 @@
                       :round="round"
                       :copied="copiedRoundId === round.id"
                       :resolve-url="mediaUrl"
+                      :resolve-reference-url="referenceUrl"
                       :can-inpaint="effectiveCapabilities?.mask !== false"
                       @reuse="reuseRound"
                       @retry="retryRound"
                       @copy="copyRoundPrompt"
                       @open-image="openRoundImage"
+                      @open-reference="openRoundReference"
                       @inpaint="openInpaint"
                       @retry-batch="retryBatch"
                       @download="downloadItem"
@@ -533,6 +535,7 @@ import SettingsView from "./components/SettingsView.vue";
 import TemplateMarketView from "./components/TemplateMarketView.vue";
 import WorkbenchToast from "./components/WorkbenchToast.vue";
 import { preparePromptImages } from "./utils/promptImage";
+import { getRoundReferences } from "./utils/roundReferences";
 import { createApi } from "./api";
 import type {
   AgentEvent,
@@ -1127,7 +1130,7 @@ function showToast(message: string, type: "info" | "success" | "error" = "info")
 }
 
 function mediaUrl(id: string): string {
-  return api.url(`media/${id}`);
+  return api.url(`media/${encodeURIComponent(id)}`);
 }
 
 function applyPreferences(value: Preferences) {
@@ -1561,8 +1564,8 @@ function referenceUrl(reference: {
   galleryId?: string | null;
   uploadId?: string | null;
 }): string {
+  if (reference.uploadId) return api.url(`upload/${encodeURIComponent(reference.uploadId)}`);
   if (reference.galleryId) return mediaUrl(reference.galleryId);
-  if (reference.uploadId) return api.url(`upload/${reference.uploadId}`);
   return "";
 }
 
@@ -1730,6 +1733,19 @@ function openRoundImage(round: GenerationRound, index: number) {
   if (!round.images.length) return;
   viewerUrls.value = round.images.map((item) => mediaUrl(item.id));
   viewerIndex.value = Math.max(0, Math.min(index, round.images.length - 1));
+  viewerVisible.value = true;
+}
+
+function openRoundReference(round: GenerationRound, index: number) {
+  const references = getRoundReferences(round);
+  const urls = references.map(referenceUrl);
+  const selected = urls[Math.max(0, Math.min(index, urls.length - 1))];
+  if (!selected) {
+    showToast("这张参考图没有可读取的记录", "info");
+    return;
+  }
+  viewerUrls.value = urls;
+  viewerIndex.value = Math.max(0, Math.min(index, urls.length - 1));
   viewerVisible.value = true;
 }
 
@@ -1927,34 +1943,15 @@ function reuseRound(round: GenerationRound) {
     else missing = true;
   }
 
-  const roundReferences =
-    round.references && round.references.length
-      ? round.references
-      : round.reference
-        ? [round.reference]
-        : [];
-  const nextReferences: ReferenceImage[] = [];
-  for (const item of roundReferences) {
-    if (item.galleryId) {
-      nextReferences.push({
-        galleryId: item.galleryId,
-        url: mediaUrl(item.galleryId),
-        mediaType: item.mediaType || "image/png",
-        width: null,
-        height: null,
-      });
-    } else if (item.uploadId) {
-      nextReferences.push({
-        id: item.uploadId,
-        url: api.url(`upload/${item.uploadId}`),
-        mediaType: item.mediaType || "image/png",
-        width: null,
-        height: null,
-      });
-    } else {
-      missing = true;
-    }
-  }
+  const roundReferences = getRoundReferences(round);
+  if (round.mode === "image" && !roundReferences.length) missing = true;
+  const nextReferences: ReferenceImage[] = roundReferences.map((item) => ({
+    ...(item.uploadId ? { id: item.uploadId } : { galleryId: item.galleryId || undefined }),
+    url: referenceUrl(item),
+    mediaType: item.mediaType || "image/png",
+    width: null,
+    height: null,
+  }));
   references.value = nextReferences.slice(0, maxReferences.value);
   if (nextReferences.length > maxReferences.value) missing = true;
 
@@ -2410,12 +2407,7 @@ function generationPayloadFromRound(round: GenerationRound): Record<string, unkn
     showToast("原轮模型已不存在，请重新选择模型后再试", "error");
     return null;
   }
-  const roundReferences =
-    round.references && round.references.length
-      ? round.references
-      : round.reference
-        ? [round.reference]
-        : [];
+  const roundReferences = getRoundReferences(round);
   const references = roundReferences
     .map((item) => ({
       uploadId: item.uploadId || null,

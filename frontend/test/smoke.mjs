@@ -3,6 +3,8 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
+import { checkRoundReferences } from "./round-references.mjs";
+import { checkTileStatuses } from "./tile-status.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const bundlePath = path.resolve(here, "..", "dist", "ImageWorkbench.js");
@@ -141,6 +143,7 @@ const bootstrapPayload = {
         id: "host:p1:gpt-image-test",
         providerConfigId: "host:p1",
         model: "gpt-image-test",
+        maxReferences: 5,
       },
       {
         id: "manual:m1:manual-image",
@@ -490,6 +493,11 @@ win.__GuaDaShared__ = {
             ...roundOne,
             id: roundId,            jobId: "job-test",
             prompt: _args.prompt,
+            mode: _args.mode || "text",
+            reference: _args.references?.[0] || null,
+            references: _args.references || [],
+            providerConfigId: bootstrapPayload.config.imageModels.find((item) => item.id === _args.imageModelId)?.providerConfigId || roundOne.providerConfigId,
+            model: bootstrapPayload.config.imageModels.find((item) => item.id === _args.imageModelId)?.model || roundOne.model,
             status: "queued",
             message: "排队中",
             imageIds: [],
@@ -562,6 +570,7 @@ const stubNames = [
   "GdTooltip",
   "GdCheckbox",
 ];
+let imageViewerState = null;
 function registerStubs(targetApp) {
   for (const name of stubNames) {
     targetApp.component(name, {
@@ -569,6 +578,13 @@ function registerStubs(targetApp) {
       props: ["modelValue", "options", "items", "tabs", "title", "name", "visible", "urls", "initialIndex"],
       emits: ["update:modelValue", "update:visible"],
       render() {
+        if (name === "GdImageViewer") {
+          imageViewerState = {
+            visible: this.visible === true,
+            urls: [...(this.urls || [])],
+            initialIndex: this.initialIndex,
+          };
+        }
         return Vue.h("div", { "data-stub": name }, this.$slots?.default?.() || []);
       },
     });
@@ -787,8 +803,11 @@ if (!retryCard) throw new Error("retried round should switch back to queued");
 if (retryCard.querySelector(".batch-failed-tile")) {
   throw new Error("retried batch should replace failure placeholders with pending tiles");
 }
-if (retryCard.querySelectorAll(".aurora-tile").length !== 2) {
-  throw new Error("retried batch should show requested pending tiles in place");
+if (retryCard.querySelectorAll('.generation-tile[data-tile-status="queued"]').length !== 2) {
+  throw new Error("retried batch should show requested static queued tiles in place");
+}
+if (retryCard.querySelector(".aurora-tile")) {
+  throw new Error("queued retry must not look like it is already running");
 }
 if (retryCard.querySelectorAll(".round-images .tile").length !== 4) {
   throw new Error("completed images should stay while retried batch is pending");
@@ -852,6 +871,23 @@ resolutionValues = Array.from(root.querySelectorAll("[data-resolution]")).map((e
 if (JSON.stringify(resolutionValues) !== JSON.stringify(["1K", "2K", "4K"])) {
   throw new Error(`OpenAI model should expose 4K resolution, got ${resolutionValues.join(",")}`);
 }
+
+await checkRoundReferences({
+  win,
+  root,
+  roundOne,
+  emitRound: (round) => roundEventSources[0].emit({ type: "round", round }),
+  getViewer: () => imageViewerState,
+  getSubmission: () => submittedGeneration,
+});
+if (errors.length) throw new Error(`Vue warnings after reference checks: ${errors.slice(0, 3).join(" | ")}`);
+await checkTileStatuses({
+  win,
+  root,
+  roundOne,
+  emitRound: (round) => roundEventSources[0].emit({ type: "round", round }),
+});
+if (errors.length) throw new Error(`Vue warnings after tile status checks: ${errors.slice(0, 3).join(" | ")}`);
 
 const typeButton = root.querySelector("#typeBtn");
 if (!typeButton) throw new Error("type button did not render");

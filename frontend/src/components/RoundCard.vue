@@ -1,19 +1,70 @@
 <template>
   <article class="round-card" :class="{ 'round-generating': isActive }" :data-round-status="round.status" :data-prompt="round.prompt">
     <div class="round-prompt">
-      <p>{{ round.prompt }}</p>
-      <div class="round-meta">
-        <span>{{ round.model || "未知模型" }}</span>
-        <template v-if="round.operation === 'inpaint'">
-          <span class="sep">|</span>
-          <span class="inpaint-meta">局部重绘</span>
-        </template>
-        <span class="sep">|</span>
-        <span>{{ sizeLabel }}</span>
-        <span class="sep">|</span>
-        <span v-if="isActive" class="gen-label"><i></i>{{ round.status === "queued" ? "排队中" : "生成中" }}</span>
-        <span v-else-if="statusLabel">{{ statusLabel }}</span>
-        <span v-else>{{ resolutionLabel }}</span>
+      <div class="round-prompt-body">
+        <div
+          v-if="referenceItems.length"
+          class="round-reference"
+          role="group"
+          :class="{ 'round-reference-warning': round.mode !== 'image' }"
+          :aria-label="referenceSummary"
+          :title="referenceDescription"
+        >
+          <div class="round-reference-stack">
+            <button
+              v-for="(reference, index) in referenceItems.slice(0, 3)"
+              :key="referenceKey(reference, index)"
+              type="button"
+              class="round-reference-thumb"
+              :class="{ 'is-missing': isReferenceUnavailable(reference) }"
+              :style="{ zIndex: 3 - index }"
+              :disabled="!referenceSrc(reference)"
+              :aria-label="round.mode === 'image' ? `查看第 ${index + 1} 张参考图；本轮请求已附带参考图` : `查看第 ${index + 1} 张参考图记录；本轮未使用参考图`"
+              :title="isReferenceUnavailable(reference) ? `参考图 ${index + 1} 暂时无法预览；本轮附带状态仍保留` : round.mode === 'image' ? `本轮请求已附带参考图 ${index + 1}；点击查看` : `本轮为文生图，未使用这张参考图`"
+              @click="emit('open-reference', round, index)"
+            >
+              <img
+                v-if="!isReferenceUnavailable(reference)"
+                :src="referenceSrc(reference)"
+                :alt="`参考图 ${index + 1}`"
+                loading="lazy"
+                @error="markReferenceUnavailable(reference)"
+              />
+              <svg v-else class="round-reference-missing" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+                <path d="m3 17 5-5 4 4 3-3 6 6M8 8h.01M3 3l18 18"></path>
+              </svg>
+              <span v-if="referenceItems.length > 1" class="round-reference-index" aria-hidden="true">{{ index + 1 }}</span>
+            </button>
+            <button
+              v-if="referenceItems.length > 3"
+              type="button"
+              class="round-reference-more"
+              :aria-label="`查看其余 ${referenceItems.length - 3} 张参考图`"
+              :title="`共 ${referenceItems.length} 张，点击查看全部参考图`"
+              @click="emit('open-reference', round, 3)"
+            >+{{ referenceItems.length - 3 }}</button>
+          </div>
+        </div>
+        <div class="round-prompt-content">
+          <div class="round-prompt-lines">
+            <p :title="round.prompt">{{ round.prompt }}</p>
+            <div class="round-meta" aria-label="生成参数">
+              <span class="round-model" :title="round.model || '未知模型'">{{ round.model || "未知模型" }}</span>
+              <template v-if="round.operation === 'inpaint'">
+                <span class="sep">|</span>
+                <span class="inpaint-meta">局部重绘</span>
+              </template>
+              <span class="sep">|</span>
+              <span>{{ sizeLabel }}</span>
+              <template v-if="resolutionLabel">
+                <span class="sep">|</span>
+                <span>{{ resolutionLabel }}</span>
+              </template>
+            </div>
+          </div>
+          <span v-if="round.mode === 'image' && !referenceItems.length" class="round-reference-notice" title="此轮标记为图生图，但历史记录未保存可读取的参考图 ID，无法还原原图。">参考图记录缺失</span>
+        </div>
       </div>
     </div>
 
@@ -22,6 +73,8 @@
         <div
           v-if="tile.kind === 'image'"
           class="tile"
+          data-tile-status="completed"
+          :data-batch-index="tile.batchIndex"
           :style="imageTileStyle(tile.item)"
         >
           <img
@@ -54,15 +107,15 @@
             </span>
           </div>
         </div>
-        <div v-else-if="tile.kind === 'failure'" class="tile batch-failed-tile" :style="ratioStyle" :data-batch-index="tile.batch.index">
+        <div v-else-if="tile.kind === 'failure'" class="tile batch-failed-tile" :style="ratioStyle" :data-batch-index="tile.batch.index" :data-tile-status="tile.batch.status">
           <div class="batch-failed-content" :class="{ 'has-retry': tile.slot === 0 }">
             <svg class="batch-failed-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3 2.8 19a1.4 1.4 0 0 0 1.2 2h16a1.4 1.4 0 0 0 1.2-2z"></path>
               <path d="M12 9v4"></path>
               <path d="M12 17h.01"></path>
             </svg>
-            <strong>第 {{ tile.batch.index + 1 }} 批失败</strong>
-            <span :title="tile.batch.error || '生成失败'">{{ tile.batch.error || "生成失败" }}</span>
+            <strong>第 {{ tile.batch.index + 1 }} 批{{ tile.batch.status === "interrupted" ? "中断" : "失败" }}</strong>
+            <span :title="tile.batch.error || (tile.batch.status === 'interrupted' ? '任务中断' : '生成失败')">{{ tile.batch.error || (tile.batch.status === "interrupted" ? "任务中断" : "生成失败") }}</span>
             <small>请求 {{ tile.batch.requested }} 张</small>
             <GdButton
               v-if="tile.slot === 0"
@@ -82,9 +135,23 @@
             </GdButton>
           </div>
         </div>
-        <div v-else class="tile aurora-tile" :style="ratioStyle">
-          <div class="aurora-blob aurora-a"></div>
-          <div class="aurora-blob aurora-b"></div>
+        <div
+          v-else
+          class="tile generation-tile"
+          :class="{ 'aurora-tile': tile.status === 'running' }"
+          :style="ratioStyle"
+          :data-tile-status="tile.status"
+          :data-batch-index="tile.batchIndex"
+          :title="placeholderDescription(tile)"
+        >
+          <template v-if="tile.status === 'running'">
+            <div class="aurora-blob aurora-a" aria-hidden="true"></div>
+            <div class="aurora-blob aurora-b" aria-hidden="true"></div>
+          </template>
+          <span class="generation-tile-status" role="status" aria-atomic="true">
+            <i aria-hidden="true"></i>
+            <span class="generation-tile-status-label">{{ tileStatusLabels[tile.status] }}</span>
+          </span>
         </div>
       </template>
     </div>
@@ -148,19 +215,22 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { GalleryItem, GenerationRound, RoundBatch } from "../types";
+import { getRoundReferences } from "../utils/roundReferences";
+import type { GalleryItem, GenerationRound, RoundBatch, RoundReference } from "../types";
 
 const props = defineProps<{
   round: GenerationRound;
   copied?: boolean;
   canInpaint?: boolean;
   resolveUrl: (id: string) => string;
+  resolveReferenceUrl: (reference: RoundReference) => string;
 }>();
 
 const emit = defineEmits<{
   reuse: [round: GenerationRound];
   retry: [round: GenerationRound];
   "open-image": [round: GenerationRound, index: number];
+  "open-reference": [round: GenerationRound, index: number];
   inpaint: [round: GenerationRound, index: number];
   "retry-batch": [round: GenerationRound, batch: RoundBatch];
   download: [item: GalleryItem];
@@ -173,6 +243,39 @@ const emit = defineEmits<{
 
 const activeStatuses = ["queued", "running", "downloading", "saving"];
 const isActive = computed(() => activeStatuses.includes(props.round.status));
+
+const referenceItems = computed(() => getRoundReferences(props.round));
+const unavailableReferenceUrls = ref<Set<string>>(new Set());
+const referenceSummary = computed(() =>
+  props.round.mode === "image"
+    ? `本轮请求附带 ${referenceItems.value.length} 张${props.round.operation === "inpaint" ? "重绘底图" : "参考图"}`
+    : "此轮为文生图，记录中的参考图未用于请求",
+);
+const referenceDescription = computed(() =>
+  `${referenceSummary.value}。${props.round.mode === "image" ? "记录请求的输入图片，不代表模型参考效果。" : ""}点击缩略图查看原图。`,
+);
+
+function referenceKey(reference: RoundReference, index: number): string {
+  return `${reference.uploadId ? `upload:${reference.uploadId}` : `gallery:${reference.galleryId}`}-${index}`;
+}
+
+function referenceSrc(reference: RoundReference): string {
+  return props.resolveReferenceUrl(reference);
+}
+
+function isReferenceUnavailable(reference: RoundReference): boolean {
+  const url = referenceSrc(reference);
+  return !url || unavailableReferenceUrls.value.has(url);
+}
+
+function markReferenceUnavailable(reference: RoundReference) {
+  unavailableReferenceUrls.value = new Set([...unavailableReferenceUrls.value, referenceSrc(reference)]);
+}
+
+watch(
+  () => referenceItems.value.map(referenceSrc).join("|"),
+  () => { unavailableReferenceUrls.value = new Set(); },
+);
 
 const placeholderCount = computed(() =>
   Math.max(1, Math.min(4, Number(props.round.count) || 1)),
@@ -211,14 +314,45 @@ const statusLabels: Record<string, string> = {
 };
 const statusLabel = computed(() => statusLabels[props.round.status] || "");
 
+type PlaceholderStatus = "queued" | "running" | "cancelled" | "failed" | "interrupted";
+type PlaceholderTile = {
+  kind: "pending";
+  key: string;
+  status: PlaceholderStatus;
+  batchIndex?: number;
+};
 type DisplayTile =
-  | { kind: "image"; item: GalleryItem; index: number }
+  | { kind: "image"; item: GalleryItem; index: number; batchIndex?: number }
   | { kind: "failure"; batch: RoundBatch; slot: number }
-  | { kind: "pending"; key: string };
+  | PlaceholderTile;
+
+const tileStatusLabels: Record<PlaceholderStatus, string> = {
+  queued: "排队中",
+  running: "生成中",
+  cancelled: "已取消",
+  failed: "生成失败",
+  interrupted: "任务中断",
+};
+
+function placeholderDescription(tile: PlaceholderTile): string {
+  const label = tileStatusLabels[tile.status];
+  return tile.batchIndex === undefined
+    ? `${label}；此记录无批次明细，按轮次状态显示${props.round.error ? `；${props.round.error}` : ""}`
+    : `第 ${tile.batchIndex + 1} 批 · ${label}；同批图片共享处理状态`;
+}
+
+function fallbackPlaceholderStatus(): PlaceholderStatus | null {
+  const status = props.round.status;
+  if (status === "queued") return "queued";
+  if (["running", "downloading", "saving"].includes(status)) return "running";
+  if (status === "cancelled" || status === "failed" || status === "interrupted") return status;
+  return null;
+}
 
 function tileKey(tile: DisplayTile): string {
   if (tile.kind === "image") return tile.item.id;
   if (tile.kind === "failure") return `failure-${tile.batch.index}-${tile.slot}`;
+  // 不使用状态或 jobId，排队转执行、重试时占位位置保持稳定。
   return tile.key;
 }
 
@@ -230,9 +364,10 @@ const displayTiles = computed<DisplayTile[]>(() => {
       item,
       index,
     }));
-    if (isActive.value) {
+    const status = fallbackPlaceholderStatus();
+    if (status) {
       for (let index = tiles.length; index < placeholderCount.value; index += 1) {
-        tiles.push({ kind: "pending", key: `pending-fallback-${index}` });
+        tiles.push({ kind: "pending", key: `pending-fallback-${index}`, status });
       }
     }
     return tiles;
@@ -245,20 +380,30 @@ const displayTiles = computed<DisplayTile[]>(() => {
       const found = byId.get(id);
       if (!found || used.has(id)) continue;
       used.add(id);
-      tiles.push({ kind: "image", item: found.item, index: found.index });
+      tiles.push({ kind: "image", item: found.item, index: found.index, batchIndex: batch.index });
     }
+    // 只补本批尚未返回的槽位，终态 completed 按实际返回张数收口。
+    const remaining = Math.max(0, batch.requested - new Set(batch.imageIds || []).size);
     if (["failed", "interrupted"].includes(batch.status)) {
-      for (let slot = 0; slot < Math.max(0, batch.requested); slot += 1) {
+      for (let slot = 0; slot < remaining; slot += 1) {
         tiles.push({ kind: "failure", batch, slot });
       }
-    } else if (
-      isActive.value &&
-      ["queued", "running"].includes(batch.status)
-    ) {
-      for (let slot = 0; slot < Math.max(0, batch.requested); slot += 1) {
+      continue;
+    }
+    let status: PlaceholderStatus | null = null;
+    if (batch.status === "cancelled") {
+      status = "cancelled";
+    } else if (batch.status === "queued" || batch.status === "running") {
+      // 活动轮次以本批状态为准；取消后的滞后快照不能继续播放生成动画。
+      status = isActive.value ? batch.status : fallbackPlaceholderStatus();
+    }
+    if (status) {
+      for (let slot = 0; slot < remaining; slot += 1) {
         tiles.push({
           kind: "pending",
           key: `pending-${batch.index}-${slot}`,
+          status,
+          batchIndex: batch.index,
         });
       }
     }

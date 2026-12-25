@@ -3,10 +3,20 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const ImageWorkbenchPlugin = require("../index.js");
 const { RoundStore } = require("../lib/rounds.js");
+const { ImageStore } = require("../lib/store.js");
+const { saveUpload, getUpload } = require("../lib/uploads.js");
+
+const UPLOAD_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nXQAAAAASUVORK5CYII=",
+  "base64",
+);
+const GALLERY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 const CAPABILITIES = {
   modes: ["text", "image"],
@@ -24,8 +34,10 @@ const CAPABILITIES = {
   },
 };
 
-function tempDir(prefix = "iw-rounds-") {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+function tempDir() {
+  const root = path.join(__dirname, "..", ".tmp");
+  fs.mkdirSync(root, { recursive: true });
+  return fs.mkdtempSync(path.join(root, "rounds-"));
 }
 
 function makePlugin(options = {}) {
@@ -35,7 +47,12 @@ function makePlugin(options = {}) {
       { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1", baseUrl: "" },
     ],
     imageModels: [
-      { id: "host:p1:image-a", providerConfigId: "host:p1", model: "image-a" },
+      {
+        id: "host:p1:image-a",
+        providerConfigId: "host:p1",
+        model: "image-a",
+        maxReferences: options.maxReferences || 1,
+      },
     ],
     ...(options.rawConfig || {}),
   };
@@ -131,7 +148,7 @@ function makePlugin(options = {}) {
 
   const plugin = new ImageWorkbenchPlugin({
     provider,
-    storeFactory: () => store,
+    storeFactory: options.realStore ? (dir) => new ImageStore(dir) : () => store,
     jobsFactory: () => jobsManager,
   });
   plugin.ctx = {
@@ -164,6 +181,106 @@ function makePlugin(options = {}) {
   };
   return { plugin, dataDir, jobs, images, generated };
 }
+
+async function saveMixedReferences(plugin) {
+  await plugin.ensureReady();
+  const upload = await saveUpload(plugin.workDir, UPLOAD_PNG, "reference.png");
+  const gallery = await plugin.store.saveGenerated(GALLERY_PNG, { prompt: "图库参考图" });
+  return {
+    upload,
+    gallery,
+    references: [{ uploadId: upload.id }, { galleryId: gallery.id }],
+    expected: [
+      { galleryId: null, uploadId: upload.id, mediaType: "image/png" },
+      { galleryId: gallery.id, uploadId: null, mediaType: "image/png" },
+    ],
+  };
+}
+
+function assertReferenceBytes(payload, buffers) {
+  assert.equal(payload.mode, "image");
+  assert.deepEqual(payload.referenceBuffers, buffers);
+  assert.deepEqual(
+    payload.referenceDataUrls,
+    buffers.map((buffer) => `data:image/png;base64,${buffer.toString("base64")}`),
+  );
+  assert.deepEqual(payload.referenceMediaTypes, buffers.map(() => "image/png"));
+  assert.deepEqual(payload.referenceBuffer, buffers[0]);
+  assert.equal(payload.referenceDataUrl, payload.referenceDataUrls[0]);
+  assert.equal(payload.referenceMediaType, "image/png");
+}
+
+function assertRoundReferences(round, expected, dataDir) {
+  assert.deepEqual(round.references, expected);
+  assert.deepEqual(round.reference, expected[0] || null);
+  const referencesJson = JSON.stringify({ reference: round.reference, references: round.references });
+  assert.doesNotMatch(referencesJson, /"(?:buffer|dataUrl|file|filePath|path)"\s*:|data:image\//i);
+  const json = JSON.stringify(round);
+  assert.doesNotMatch(json, /"buffer"\s*:|"dataUrl"\s*:|data:image\//i);
+  if (dataDir) {
+    assert.ok(!json.includes(JSON.stringify(dataDir).slice(1, -1)), "轮次不应暴露工作目录");
+  }
+}
+
+async function reloadRounds(plugin) {
+  await plugin.rounds.persist();
+  const reloaded = new RoundStore(plugin.workDir);
+  await reloaded.init();
+  plugin.rounds = reloaded;
+  return reloaded;
+}
+
+test("轮次引用归一化与 publicRound 一致：有效复数优先、空数组回退、上传优先保序去重", () => {
+  const dataDir = path.join(__dirname, "..", ".tmp", "reference-private");
+  const store = new RoundStore(dataDir);
+  const plugin = new ImageWorkbenchPlugin();
+  const privateFields = {
+    buffer: UPLOAD_PNG,
+    dataUrl: `data:image/png;base64,${UPLOAD_PNG.toString("base64")}`,
+    file: "reference.png",
+    filePath: path.join(dataDir, "reference.png"),
+    path: dataDir,
+  };
+  const legacy = { galleryId: "legacy-gallery", mediaType: "image/png", ...privateFields };
+  const legacyExpected = [{ galleryId: "legacy-gallery", uploadId: null, mediaType: "image/png" }];
+  const cases = [
+    {
+      input: {
+        reference: legacy,
+        references: [
+          null,
+          {},
+          { uploadId: " upload-a ", galleryId: "ignored-gallery", mediaType: "image/png", ...privateFields },
+          { uploadId: "upload-a", galleryId: "other-gallery" },
+          { galleryId: " gallery-a ", mediaType: "image/png" },
+          { galleryId: "gallery-a" },
+          { galleryId: "upload-a" },
+        ],
+      },
+      expected: [
+        { galleryId: null, uploadId: "upload-a", mediaType: "image/png" },
+        { galleryId: "gallery-a", uploadId: null, mediaType: "image/png" },
+        { galleryId: "upload-a", uploadId: null, mediaType: null },
+      ],
+    },
+    { input: { references: [], reference: legacy }, expected: legacyExpected },
+    {
+      input: { references: [null, {}, "invalid", { uploadId: " ", galleryId: " " }], reference: legacy },
+      expected: legacyExpected,
+    },
+    { input: { reference: legacy }, expected: legacyExpected },
+    {
+      input: { references: [{ uploadId: "upload-only" }] },
+      expected: [{ galleryId: null, uploadId: "upload-only", mediaType: null }],
+    },
+    { input: { references: [], reference: { uploadId: " " } }, expected: [] },
+  ];
+  for (const { input, expected } of cases) {
+    const raw = { imageIds: [], ...input };
+    assertRoundReferences(store.normalize(raw), expected, dataDir);
+    assertRoundReferences(plugin.publicRound(raw), expected, dataDir);
+  }
+});
 
 test("RoundStore 持久化、limit/total、findByJobId 与裁剪", async () => {
   const dataDir = tempDir();
@@ -461,6 +578,202 @@ test("多参考图：按模型上限写入轮次", async () => {
       /最多支持 2 张参考图/,
     );
   } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("混合上传与图库参考图真实传 provider 字节，重载和 listRounds 保留安全引用", async () => {
+  const { plugin, dataDir, jobs, generated } = makePlugin({
+    realStore: true,
+    maxReferences: 2,
+    generate: async () => ({ images: [{ buffer: UPLOAD_PNG }], transport: "test" }),
+  });
+  try {
+    const { references, expected } = await saveMixedReferences(plugin);
+    const started = await plugin.startGeneration({ mode: "image", prompt: "融合参考图", references });
+    assertRoundReferences(started.round, expected, dataDir);
+    await jobs[0].run({ id: started.jobId }, new AbortController().signal, () => {});
+    assert.equal(generated.length, 1);
+    assertReferenceBytes(generated[0], [UPLOAD_PNG, GALLERY_PNG]);
+    assertRoundReferences((await plugin.listRounds()).rounds[0], expected, dataDir);
+
+    const reloaded = await reloadRounds(plugin);
+    assertRoundReferences(reloaded.get(started.roundId), expected, dataDir);
+    const stored = JSON.parse(await fs.promises.readFile(reloaded.filePath, "utf8"));
+    assertRoundReferences(stored[0], expected, dataDir);
+    const page = await plugin.listRounds();
+    assert.equal(page.total, 1);
+    assertRoundReferences(page.rounds[0], expected, dataDir);
+    const restored = await plugin.loadReferences(page.rounds[0]);
+    assert.deepEqual(restored.map((reference) => reference.buffer), [UPLOAD_PNG, GALLERY_PNG]);
+  } finally {
+    await plugin.rounds?.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("失败批次重载后重试仍向 provider 传递整组原始参考图", async () => {
+  let calls = 0;
+  const { plugin, dataDir, jobs, generated } = makePlugin({
+    realStore: true,
+    maxReferences: 2,
+    generate: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("content policy blocked");
+      return { images: [{ buffer: UPLOAD_PNG }], transport: "test" };
+    },
+  });
+  try {
+    const { references, expected } = await saveMixedReferences(plugin);
+    const started = await plugin.startGeneration({ mode: "image", prompt: "混合参考图重试", references });
+    await assert.rejects(
+      () => jobs[0].run({ id: started.jobId }, new AbortController().signal, () => {}),
+      /content policy/,
+    );
+    assertReferenceBytes(generated[0], [UPLOAD_PNG, GALLERY_PNG]);
+    await reloadRounds(plugin);
+    assert.equal(plugin.rounds.get(started.roundId).status, "failed");
+    assertRoundReferences(plugin.rounds.get(started.roundId), expected, dataDir);
+
+    const retried = await plugin.retryBatch({ roundId: started.roundId, batchIndex: 0 });
+    assert.equal(retried.roundId, started.roundId);
+    assertRoundReferences(retried.round, expected, dataDir);
+    const retryJob = jobs.find((job) => job.id === retried.jobId);
+    await retryJob.run({ id: retried.jobId }, new AbortController().signal, () => {});
+    assert.equal(generated.length, 2);
+    assertReferenceBytes(generated[1], [UPLOAD_PNG, GALLERY_PNG]);
+    const page = await plugin.listRounds();
+    assert.equal(page.total, 1);
+    assert.equal(page.rounds[0].status, "completed");
+    assertRoundReferences(page.rounds[0], expected, dataDir);
+  } finally {
+    await plugin.rounds?.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("重试时任一原参考文件缺失都会明确失败，不降级文生图", async (t) => {
+  for (const source of ["upload", "gallery"]) {
+    await t.test(source, async () => {
+      const { plugin, dataDir, jobs, generated } = makePlugin({
+        realStore: true,
+        maxReferences: 2,
+        generate: async () => { throw new Error("content policy blocked"); },
+      });
+      try {
+        const { upload, gallery, references, expected } = await saveMixedReferences(plugin);
+        const started = await plugin.startGeneration({ mode: "image", prompt: "缺失参考图", references });
+        await assert.rejects(
+          () => jobs[0].run({ id: started.jobId }, new AbortController().signal, () => {}),
+          /content policy/,
+        );
+        await reloadRounds(plugin);
+        const filePath = source === "upload"
+          ? (await getUpload(plugin.workDir, upload.id)).filePath
+          : plugin.store.getImagePath(gallery.id);
+        await fs.promises.unlink(filePath);
+        await assert.rejects(
+          () => plugin.retryBatch({ roundId: started.roundId, batchIndex: 0 }),
+          { code: "ENOENT" },
+        );
+        assert.equal(jobs.length, 1, "缺失参考图时不能创建重试任务");
+        assert.equal(generated.length, 1, "不能再次调用 provider 或静默降级");
+        assertReferenceBytes(generated[0], [UPLOAD_PNG, GALLERY_PNG]);
+        const round = plugin.rounds.get(started.roundId);
+        assert.equal(round.mode, "image");
+        assert.equal(round.batches[0].status, "failed");
+        assertRoundReferences(round, expected, dataDir);
+      } finally {
+        await plugin.rounds?.persist();
+        fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+      }
+    });
+  }
+});
+
+test("retryBatch 重载 references=[] 的旧记录后从 legacy reference 恢复原上传图", async () => {
+  const { plugin, dataDir, jobs, generated } = makePlugin({
+    realStore: true,
+    generate: async () => ({ images: [{ buffer: UPLOAD_PNG }], transport: "test" }),
+  });
+  try {
+    await plugin.ensureReady();
+    const upload = await saveUpload(plugin.workDir, UPLOAD_PNG, "legacy.png");
+    const reference = { galleryId: null, uploadId: upload.id, mediaType: "image/png" };
+    const legacyRound = {
+      id: "legacy-round",
+      prompt: "旧轮次参考图",
+      mode: "image",
+      providerConfigId: "host:p1",
+      model: "image-a",
+      ratio: "1:1",
+      size: "1024x1024",
+      count: 1,
+      batchSize: 1,
+      status: "failed",
+      reference,
+      references: [],
+      batches: [{ index: 0, requested: 1, status: "failed", jobId: "legacy-job" }],
+    };
+    await fs.promises.writeFile(plugin.rounds.filePath, JSON.stringify([legacyRound]), "utf8");
+    const reloaded = new RoundStore(plugin.workDir);
+    await reloaded.init();
+    plugin.rounds = reloaded;
+    assertRoundReferences((await plugin.listRounds()).rounds[0], [reference], dataDir);
+    const onDisk = JSON.parse(await fs.promises.readFile(reloaded.filePath, "utf8"));
+    assert.deepEqual(onDisk[0].references, [], "只读重载无需迁移历史文件");
+
+    const retried = await plugin.retryBatch({ roundId: legacyRound.id, batchIndex: 0 });
+    assertRoundReferences(retried.round, [reference], dataDir);
+    await jobs[0].run({ id: retried.jobId }, new AbortController().signal, () => {});
+    assert.equal(generated.length, 1);
+    assertReferenceBytes(generated[0], [UPLOAD_PNG]);
+    const page = await plugin.listRounds();
+    assert.equal(page.rounds[0].status, "completed");
+    assertRoundReferences(page.rounds[0], [reference], dataDir);
+  } finally {
+    await plugin.rounds?.persist();
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("有有效 ID 引用但非 image 模式时拒绝，无引用的文生图不变", async () => {
+  const { plugin, dataDir, jobs, generated } = makePlugin();
+  try {
+    const inputs = [
+      { references: [{ uploadId: "upload-ref" }] },
+      { references: [{ galleryId: "gallery-ref" }] },
+      { referenceUploadId: "upload-ref" },
+      { referenceGalleryId: "gallery-ref" },
+      { references: [], referenceUploadId: "upload-ref" },
+      { references: [null, {}], referenceGalleryId: "gallery-ref" },
+    ];
+    for (const mode of [undefined, "text", "other"]) {
+      for (const input of inputs) {
+        await assert.rejects(
+          () => plugin.startGeneration({ prompt: "不能忽略参考图", mode, ...input }),
+          /参考图.*图生图模式/,
+        );
+      }
+    }
+    assert.equal(plugin.rounds.list().total, 0);
+    assert.equal(jobs.length, 0);
+    assert.equal(generated.length, 0);
+
+    const started = await plugin.startGeneration({
+      prompt: "无有效引用时仍是文生图",
+      references: [null, {}, { uploadId: " ", galleryId: "" }],
+      referenceUploadId: " ",
+    });
+    assert.equal(started.round.mode, "text");
+    assertRoundReferences(started.round, [], dataDir);
+    await jobs[0].run({ id: started.jobId }, new AbortController().signal, () => {});
+    assert.equal(generated.length, 1);
+    assert.equal(generated[0].mode, "text");
+    assert.deepEqual(generated[0].referenceBuffers, []);
+    assert.deepEqual(generated[0].referenceDataUrls, []);
+  } finally {
+    await plugin.rounds?.persist();
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
