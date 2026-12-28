@@ -2131,11 +2131,17 @@ function readPromptText(el: HTMLElement): string {
   return text.replace(/\u00a0/g, " ").replace(/\n$/, "");
 }
 
+/** 把纯文本写回 contenteditable；innerText 不可用时退回 textContent。 */
+function writePromptText(el: HTMLElement, text: string) {
+  if ("innerText" in el) el.innerText = text;
+  else el.textContent = text;
+}
+
 function syncPromptDom() {
   const el = promptInput.value;
   if (!el) return;
   if (readPromptText(el) === prompt.value) return;
-  el.innerText = prompt.value;
+  writePromptText(el, prompt.value);
   if (!prompt.value) el.innerHTML = "";
 }
 
@@ -2148,7 +2154,7 @@ function onPromptInput() {
   let text = readPromptText(el);
   if (text.length > 8000) {
     text = text.slice(0, 8000);
-    el.innerText = text;
+    writePromptText(el, text);
     el.focus();
   }
   prompt.value = text;
@@ -2291,7 +2297,10 @@ function onPromptPaste(event: ClipboardEvent) {
 watch(
   promptInput,
   (el) => {
-    if (el) attachPromptEditorHandler(el);
+    if (!el) return;
+    attachPromptEditorHandler(el);
+    // 切换标签页会把输入框整块卸载，回到创作页时要把已输入文字写回新 DOM。
+    void nextTick(syncPromptDom);
   },
   { flush: "post" },
 );

@@ -585,6 +585,21 @@ function registerStubs(targetApp) {
             initialIndex: this.initialIndex,
           };
         }
+        // 让标签页可点击，便于验证切换视图后输入框状态
+        if (name === "GdTabs") {
+          const buttons = (this.tabs || []).map((tab) =>
+            Vue.h(
+              "button",
+              {
+                type: "button",
+                "data-tab": tab.name,
+                onClick: () => this.$emit("update:modelValue", tab.name),
+              },
+              tab.label,
+            ),
+          );
+          return Vue.h("div", { "data-stub": name }, buttons);
+        }
         return Vue.h("div", { "data-stub": name }, this.$slots?.default?.() || []);
       },
     });
@@ -686,6 +701,32 @@ if ((promptEl.textContent || "").trim() !== "") {
 }
 if (root.querySelector("#clearPromptBtn")) {
   throw new Error("clear prompt button should hide after prompt is cleared");
+}
+
+// 切换标签页会卸载再重建输入框，已输入的文字必须保留
+const tabButton = (name) => root.querySelector(`[data-stub="GdTabs"] [data-tab="${name}"]`);
+const promptTextBeforeSwitch = "切换标签也要保留的文字";
+const livePrompt = root.querySelector("#prompt");
+livePrompt.textContent = promptTextBeforeSwitch;
+livePrompt.dispatchEvent(new win.Event("input", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 0));
+const galleryTab = tabButton("gallery");
+if (!galleryTab) throw new Error("gallery tab did not render");
+galleryTab.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 10));
+if (root.querySelector(".composer")) {
+  throw new Error("composer should unmount when leaving the create view");
+}
+const createTab = tabButton("create");
+if (!createTab) throw new Error("create tab did not render");
+createTab.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+await new Promise((resolve) => setTimeout(resolve, 20));
+const restoredPrompt = root.querySelector("#prompt");
+if (!restoredPrompt) throw new Error("prompt editor did not remount after returning to create");
+if ((restoredPrompt.textContent || "").trim() !== promptTextBeforeSwitch) {
+  throw new Error(
+    `prompt text lost after tab switch: ${JSON.stringify(restoredPrompt.textContent || "")}`,
+  );
 }
 
 const roundEventSources = eventSources.filter((source) =>
