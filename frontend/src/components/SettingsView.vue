@@ -250,8 +250,8 @@
                 <template v-if="chatTool.enabled">
                   <div class="wb-settings-field wb-settings-wide wb-chat-model-field">
                     <div class="wb-chat-model-copy">
-                      <label>默认模型</label>
-                      <small>默认模型被删除时，自动使用可用列表的第一个；没有任何可用模型时，工具调用会报错。</small>
+                      <label>生图模型</label>
+                      <small>对话里生图固定使用该模型；模型被删除后需要在这里重新选择，否则工具会报错。</small>
                     </div>
                     <div class="wb-chat-model-control">
                       <GdSelect
@@ -270,6 +270,7 @@
                       :rows="8"
                       aria-label="会话生图指导提示词"
                     />
+                    <small>直接作为工具描述注入给 AI；提到模型/模型名的句子会自动移除。</small>
                   </div>
                 </template>
               </div>
@@ -688,7 +689,7 @@ const emit = defineEmits<{
 
 const draft = reactive<Preferences>({ ...props.preferences });
 const DEFAULT_CHAT_TOOL_PROMPT =
-  "Generate an image for the user when they ask for one. If the user does not specify, use the default prompt. Keep the image prompt faithful to the user's intent and do not add unrelated elements.";
+  "Generate an image for the user when they ask for one. Keep the image prompt faithful to the user's intent and do not add unrelated elements.";
 const workflow = reactive({
   defaultSize: props.settings?.defaultSize || "1024x1024",
   storageDir: props.settings?.storageDir || "",
@@ -1315,7 +1316,12 @@ function save() {
   }
   if (chatTool.enabled && !chatTool.modelId) {
     invalid.value = true;
-    feedback.value = "请为会话生图选择默认模型。";
+    feedback.value = "请为会话生图选择生图模型。";
+    return;
+  }
+  if (chatTool.enabled && !models.some((entry) => entry.id === chatTool.modelId)) {
+    invalid.value = true;
+    feedback.value = "会话生图所选模型已不存在，请重新选择。";
     return;
   }
   invalid.value = false;

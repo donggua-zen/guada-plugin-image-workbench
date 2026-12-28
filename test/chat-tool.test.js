@@ -65,10 +65,91 @@ test("会话生图开启时注册工具，关闭后注销", async () => {
   await plugin.syncChatToolRegistration();
   assert.equal(registrations.length, 1);
   assert.equal(registrations[0].name, "image_workbench_generate");
-  assert.match(registrations[0].description, /If the user does not specify, use the default prompt\./);
+  assert.match(registrations[0].description, /Keep the image prompt faithful to the user's intent/);
+  assert.doesNotMatch(registrations[0].description, /model/i);
   assert.ok(registrations[0].parameters.prompt);
+  assert.equal(registrations[0].parameters.model, undefined);
 
   data = { ...data, chatToolEnabled: false };
   await plugin.syncChatToolRegistration();
   assert.equal(disposed, 1);
+});
+
+test("会话生图注入的描述里不带任何模型信息", async () => {
+  const { plugin, registrations } = makePlugin({
+    chatToolEnabled: true,
+    imageModels: [{ providerConfigId: "host:p1", model: "image-a" }],
+    chatToolModelId: "host:p1:image-a",
+    chatToolPrompt:
+      "Generate an image for the user. The image model is configured by the user in plugin settings, do not choose a model. 模型由设置决定，不要询问。Keep prompts faithful to the user's intent.",
+  });
+  await plugin.syncChatToolRegistration();
+  const description = registrations[0].description;
+  assert.doesNotMatch(description, /model/i);
+  assert.doesNotMatch(description, /模型/);
+  assert.match(description, /faithful to the user's intent/);
+  assert.match(description, /Generate an image for the user\./);
+});
+
+function stubGeneration(plugin, calls) {
+  plugin.ensureReady = async () => {};
+  plugin.capabilitiesFor = () => ({
+    ratios: ["1:1"],
+    maxCount: 4,
+    sizes: { "1:1": [1024, 1024] },
+  });
+  plugin.getPreferencesSync = () => ({
+    ratio: "1:1",
+    count: 1,
+    quality: "auto",
+    background: "auto",
+    outputFormat: "png",
+    compression: 90,
+    moderation: "auto",
+  });
+  plugin.startGeneration = async (args) => {
+    calls.push(args);
+    return { roundId: "round-1", jobId: "job-1", jobIds: ["job-1"] };
+  };
+  plugin.waitForGeneration = async () => ({ result: { images: [{ id: "image-1" }] } });
+}
+
+test("会话生图固定使用设置里的模型，不回退到列表第一个", async () => {
+  const { plugin } = makePlugin({
+    chatToolEnabled: true,
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1" },
+    ],
+    imageModels: [
+      { providerConfigId: "host:p1", model: "image-a" },
+      { providerConfigId: "host:p1", model: "image-b" },
+    ],
+    chatToolModelId: "host:p1:image-b",
+  });
+  const calls = [];
+  stubGeneration(plugin, calls);
+  const result = await plugin.runChatTool({ prompt: "画一只猫" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].imageModelId, "host:p1:image-b");
+  assert.equal(result.success, true);
+  assert.equal(result.model, undefined, "工具结果不应把模型名回传给 AI");
+  assert.deepEqual(Object.keys(result).sort(), ["images", "jobId", "jobIds", "prompt", "roundId", "success"]);
+});
+
+test("会话生图的模型被删掉时直接报错，不静默改用其它模型", async () => {
+  const { plugin } = makePlugin({
+    chatToolEnabled: true,
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1" },
+    ],
+    imageModels: [{ providerConfigId: "host:p1", model: "image-a" }],
+    chatToolModelId: "host:p1:missing",
+  });
+  const calls = [];
+  stubGeneration(plugin, calls);
+  await assert.rejects(
+    () => plugin.runChatTool({ prompt: "画一只猫" }),
+    /会话生图暂不可用/,
+  );
+  assert.equal(calls.length, 0, "模型不可用时不应发起生成");
 });

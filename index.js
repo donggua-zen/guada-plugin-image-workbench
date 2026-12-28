@@ -24,6 +24,7 @@ const {
   normalizeImageModels,
   readConfig,
   DEFAULT_CHAT_TOOL_PROMPT,
+  normalizeChatToolPrompt,
   DEFAULT_IMAGE_PROTOCOL,
   MAX_TIMEOUT_SEC,
   MAX_REFERENCES,
@@ -145,7 +146,7 @@ class ImageWorkbenchPlugin {
     this.manifest = {
       id: PLUGIN_ID,
       name: "图片创作工作台",
-      version: "0.4.0",
+      version: "0.4.1",
       description: "OpenAI 兼容 / 阿里云百炼生图工作台：文生图、图生图、局部重绘、参数面板与本地图库",
       author: "donggua-zen",
       category: "user",
@@ -280,9 +281,12 @@ class ImageWorkbenchPlugin {
     await this.ensureReady();
     const cfg = await this.readConfig();
     if (!cfg.chatToolEnabled) throw new Error("会话生图未启用");
+    // 会话生图固定使用设置页选定的模型：不读取调用参数，也不回退到列表里的其它模型。
     const entries = cfg.imageModels || [];
-    const model = entries.find((entry) => entry.id === cfg.chatToolModelId) || entries[0];
-    if (!model) throw new Error("没有可用的生图模型，请到图片创作 → 设置 添加模型");
+    const model = entries.find((entry) => entry.id === cfg.chatToolModelId);
+    if (!model) {
+      throw new Error("会话生图暂不可用，请到 图片创作 → 设置 → 会话生图 检查配置");
+    }
     const prompt = String(args.prompt || "").trim();
     if (!prompt) throw new Error("prompt 不能为空");
     const modelProvider = (cfg.imageProviders || []).find(
@@ -316,7 +320,6 @@ class ImageWorkbenchPlugin {
       roundId: started.roundId,
       jobId: started.jobId,
       jobIds: started.jobIds || [],
-      model: model.model,
       prompt,
       images: images.map((item) => ({
         id: item.id,
@@ -840,14 +843,17 @@ class ImageWorkbenchPlugin {
         : before.chatToolModelId;
     const chatToolPrompt =
       source.chatToolPrompt !== undefined
-        ? String(source.chatToolPrompt || "").trim() || DEFAULT_CHAT_TOOL_PROMPT
-        : before.chatToolPrompt;
+        ? normalizeChatToolPrompt(source.chatToolPrompt)
+        : normalizeChatToolPrompt(before.chatToolPrompt);
     if (chatToolEnabled) {
       if (!imageModels.length) {
         throw new Error("启用会话生图前请先添加生图模型");
       }
       if (!chatToolModelId) {
         throw new Error("请为会话生图设置默认模型");
+      }
+      if (!imageModels.some((entry) => entry.id === chatToolModelId)) {
+        throw new Error("会话生图的默认模型已不存在，请重新选择");
       }
     }
     const requestedStorageDir =
