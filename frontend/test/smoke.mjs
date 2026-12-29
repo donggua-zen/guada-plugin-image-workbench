@@ -3,6 +3,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
+import { checkProviderPresets } from "./provider-presets.mjs";
 import { checkRoundReferences } from "./round-references.mjs";
 import { checkTileStatuses } from "./tile-status.mjs";
 
@@ -575,7 +576,7 @@ function registerStubs(targetApp) {
   for (const name of stubNames) {
     targetApp.component(name, {
       name,
-      props: ["modelValue", "options", "items", "tabs", "title", "name", "visible", "urls", "initialIndex"],
+      props: ["modelValue", "options", "items", "tabs", "title", "name", "visible", "urls", "initialIndex", "placeholder", "type", "disabled", "loading", "plain", "block", "size"],
       emits: ["update:modelValue", "update:visible"],
       render() {
         if (name === "GdImageViewer") {
@@ -599,6 +600,50 @@ function registerStubs(targetApp) {
             ),
           );
           return Vue.h("div", { "data-stub": name }, buttons);
+        }
+        // 二选一切换（供应商类型）：渲染成可点击按钮
+        if (name === "GdViewSwitch") {
+          const items = (this.items || []).map((item) =>
+            Vue.h(
+              "button",
+              {
+                type: "button",
+                "data-switch": item.value,
+                "aria-pressed": this.modelValue === item.value,
+                onClick: () => this.$emit("update:modelValue", item.value),
+              },
+              item.label,
+            ),
+          );
+          return Vue.h("div", { "data-stub": name }, items);
+        }
+        // 输入框：渲染真实 input，便于测试赋值与占位符
+        if (name === "GdInput") {
+          return Vue.h("input", {
+            "data-stub": name,
+            type: this.type === "password" ? "password" : "text",
+            value: this.modelValue ?? "",
+            placeholder: this.placeholder ?? "",
+            onInput: (event) => this.$emit("update:modelValue", event.target.value),
+          });
+        }
+        if (name === "GdButton") {
+          return Vue.h(
+            "button",
+            {
+              ...this.$attrs,
+              "data-stub": name,
+              type: "button",
+              disabled: this.disabled === true,
+            },
+            this.$slots?.default?.(),
+          );
+        }
+        if (name === "GdDialog") {
+          return Vue.h("div", { "data-stub": name, "data-visible": this.modelValue === true }, [
+            this.$slots?.default?.(),
+            this.$slots?.footer?.(),
+          ]);
         }
         return Vue.h("div", { "data-stub": name }, this.$slots?.default?.() || []);
       },
@@ -991,12 +1036,13 @@ if (!aliyunNav) {
 aliyunNav.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
 await new Promise((resolve) => setTimeout(resolve, 20));
 const settingsText = settingsRoot.textContent || "";
-if (!settingsText.includes("接口协议")) {
-  throw new Error("settings provider form should render protocol field");
+if (!settingsText.includes("服务商")) {
+  throw new Error("settings provider form should render service preset field");
 }
-if (!settingsText.includes("阿里云百炼原生协议")) {
+if (!settingsText.includes("DashScope 原生协议")) {
   throw new Error("DashScope provider form should render DashScope protocol hint");
 }
+await checkProviderPresets({ win, root: settingsRoot });
 if (settingsErrors.length) {
   throw new Error(`Vue warnings in settings view: ${settingsErrors.slice(0, 3).join(" | ")}`);
 }

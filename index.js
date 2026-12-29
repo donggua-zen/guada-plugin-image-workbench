@@ -146,7 +146,7 @@ class ImageWorkbenchPlugin {
     this.manifest = {
       id: PLUGIN_ID,
       name: "图片创作工作台",
-      version: "0.4.2",
+      version: "0.4.3",
       description: "OpenAI 兼容 / 阿里云百炼生图工作台：文生图、图生图、局部重绘、参数面板与本地图库",
       author: "donggua-zen",
       category: "user",

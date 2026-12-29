@@ -45,7 +45,13 @@
             @click="selectProvider(provider.id)"
           >
             <span class="wb-provider-icon">
-              <Cloud20Regular v-if="provider.kind === 'host'" />
+              <span
+                v-if="providerLogo(provider)"
+                class="wb-brand-mark"
+                :data-brand="providerLogo(provider)?.preset"
+                v-html="providerLogo(provider)?.markup"
+              ></span>
+              <Cloud20Regular v-else-if="provider.kind === 'host'" />
               <Key20Regular v-else />
             </span>
             <span class="wb-provider-copy"><strong>{{ providerName(provider) }}</strong></span>
@@ -306,26 +312,36 @@
                     <label>供应商名称</label>
                     <GdInput v-model="currentProvider.name" placeholder="例如 Agnes 中转" />
                   </div>
-                  <div class="wb-settings-field">
-                    <label>接口协议</label>
-                    <GdSelect
-                      v-model="currentProvider.protocol"
-                      :options="protocolOptions"
-                      aria-label="图像接口协议"
-                    />
-                    <small>
-                      {{
-                        currentProvider.protocol === "dashscope-images"
-                          ? "阿里云百炼原生协议：支持 Qwen 2.0 同步与 3.0/2.1 异步任务。API 地址填百炼根域名或业务空间域名，不要带 /api/v1。"
-                          : "OpenAI 图像协议：/images/generations 与 /images/edits。"
-                      }}
-                    </small>
+                  <div class="wb-settings-field wb-settings-wide">
+                    <label>服务商</label>
+                    <div class="wb-preset-grid" role="group" aria-label="供应商服务商">
+                      <button
+                        v-for="preset in PROVIDER_PRESETS"
+                        :key="preset.id"
+                        type="button"
+                        class="wb-preset"
+                        :class="{ selected: currentPresetId === preset.id }"
+                        :data-preset="preset.id"
+                        :aria-pressed="currentPresetId === preset.id"
+                        @click="chooseCurrentPreset(preset.id)"
+                      >
+                        <span class="wb-preset-logo" :data-brand="preset.id">
+                          <span v-if="preset.icon" class="wb-brand-mark" v-html="preset.icon"></span>
+                          <Key20Regular v-else />
+                        </span>
+                        <span class="wb-preset-copy">
+                          <strong>{{ preset.label }}</strong>
+                          <small>{{ preset.hint }}</small>
+                        </span>
+                      </button>
+                    </div>
+                    <small>{{ presetHint(currentPresetId) }}</small>
                   </div>
                   <div class="wb-settings-field">
                     <label>API 地址</label>
                     <GdInput
                       v-model="currentProvider.baseUrl"
-                      :placeholder="baseUrlPlaceholder(currentProvider.protocol)"
+                      :placeholder="presetById(currentPresetId).placeholder"
                     />
                   </div>
                   <div class="wb-settings-field">
@@ -510,35 +526,49 @@
               placeholder="选择宿主供应商"
               aria-label="宿主供应商"
             />
+            <small v-if="!props.providers.length" class="wb-provider-dialog-hint">
+              宿主还没有可用的模型供应商。请先在「设置 → 模型供应商」添加并启用一个，再回到这里选择；
+              也可以改用「手动供应商」直接填地址与 Key。
+            </small>
           </div>
           <div class="wb-provider-dialog-field">
             <label>供应商名称</label>
-            <GdInput v-model="newProviderName" placeholder="供应商名称" />
+            <GdInput v-model="newHostProviderName" placeholder="供应商名称" />
           </div>
         </template>
         <template v-else>
           <div class="wb-provider-dialog-field">
-            <label>供应商名称</label>
-            <GdInput v-model="newProviderName" placeholder="例如 Agnes 中转" />
+            <label>服务商</label>
+            <div class="wb-preset-grid" role="group" aria-label="服务商预设">
+              <button
+                v-for="preset in PROVIDER_PRESETS"
+                :key="preset.id"
+                type="button"
+                class="wb-preset"
+                :class="{ selected: newPresetId === preset.id }"
+                :data-preset="preset.id"
+                :aria-pressed="newPresetId === preset.id"
+                @click="choosePreset(preset.id)"
+              >
+                <span class="wb-preset-logo" :data-brand="preset.id">
+                  <span v-if="preset.icon" class="wb-brand-mark" v-html="preset.icon"></span>
+                  <Key20Regular v-else />
+                </span>
+                <span class="wb-preset-copy">
+                  <strong>{{ preset.label }}</strong>
+                  <small>{{ preset.hint }}</small>
+                </span>
+              </button>
+            </div>
+            <small>{{ presetHint(newPresetId) }}</small>
           </div>
           <div class="wb-provider-dialog-field">
-            <label>接口协议</label>
-            <GdSelect
-              v-model="newProviderProtocol"
-              :options="protocolOptions"
-              aria-label="新供应商图像接口协议"
-            />
-            <small>
-              {{
-                newProviderProtocol === "dashscope-images"
-                  ? "阿里云百炼：模型列表会走 compatible-mode，生图走 DashScope 原生协议。"
-                  : "OpenAI 图像兼容：使用 /images/generations 与 /images/edits。"
-              }}
-            </small>
+            <label>供应商名称</label>
+            <GdInput v-model="activePresetDraft.name" placeholder="例如 Agnes 中转" />
           </div>
           <div class="wb-provider-dialog-field">
             <label>API 地址</label>
-            <GdInput v-model="newBaseUrl" :placeholder="baseUrlPlaceholder(newProviderProtocol)" />
+            <GdInput v-model="activePresetDraft.baseUrl" :placeholder="activePreset.placeholder" />
           </div>
           <div class="wb-provider-dialog-field">
             <label>API Key</label>
@@ -642,12 +672,19 @@ import {
   Key20Regular,
   Settings20Regular,
 } from "@vicons/fluent";
+import {
+  DEFAULT_PRESET_ID,
+  PROVIDER_PRESETS,
+  brandIconFor,
+  matchPresetId,
+  presetById,
+} from "../brands";
+import type { ProviderPresetId } from "../brands";
 import type {
   BuildInfo,
   Capabilities,
   ImageModelEntry,
   ImageModelTarget,
-  ImageProtocol,
   ImageProviderConfig,
   ImageProviderDraft,
   Preferences,
@@ -713,17 +750,15 @@ const newModelId = ref("");
 const feedback = ref("");
 const invalid = ref(false);
 
-const protocolOptions: Array<{ label: string; value: ImageProtocol }> = [
-  { label: "OpenAI 图像兼容", value: "openai-images" },
-  { label: "阿里云百炼 · DashScope", value: "dashscope-images" },
-];
-const DEFAULT_OPENAI_BASE_URL = "https://api.example.com/v1";
-const DEFAULT_DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com";
-
-function baseUrlPlaceholder(protocol?: string): string {
-  return protocol === "dashscope-images"
-    ? DEFAULT_DASHSCOPE_BASE_URL
-    : DEFAULT_OPENAI_BASE_URL;
+/** 预设卡片的补充说明：保留阿里云的协议细节。 */
+function presetHint(id: ProviderPresetId): string {
+  if (id === "aliyun") {
+    return "阿里云百炼：模型列表走 compatible-mode，生图走 DashScope 原生协议。地址填百炼根域名或业务空间域名，不要带 /api/v1。";
+  }
+  if (id === "openai") {
+    return "OpenAI 官方接口：/images/generations 与 /images/edits，官方地址已预填。";
+  }
+  return "OpenAI 图像兼容：/images/generations 与 /images/edits；地址需包含 /v1，可指向任意中转。";
 }
 
 function defaultMaxReferences(protocol: string | undefined, model: string): number {
@@ -856,6 +891,29 @@ const currentHostName = computed(() => {
 const hostProviderMap = computed(
   () => new Map(props.providers.map((provider) => [provider.id, provider])),
 );
+
+/** 供应商行左侧的品牌图标；查不到品牌时由模板回退到通用图标。 */
+const providerLogoMap = computed(() => {
+  const map: Record<string, { preset: ProviderPresetId; markup: string } | null> = {};
+  for (const provider of providers) {
+    const host =
+      provider.kind === "host" ? hostProviderMap.value.get(provider.hostProviderId) : null;
+    map[provider.id] = brandIconFor({
+      kind: provider.kind,
+      protocol: provider.protocol,
+      baseUrl: provider.baseUrl,
+      label:
+        provider.kind === "host"
+          ? `${host?.name || ""} ${host?.type || ""}`.trim() || provider.name
+          : provider.name,
+    });
+  }
+  return map;
+});
+
+function providerLogo(provider: ProviderDraftView) {
+  return providerLogoMap.value[provider.id] || null;
+}
 
 function providerName(provider: ProviderDraftView): string {
   if (provider.kind === "host") {
@@ -1110,10 +1168,16 @@ watch(
 const addProviderOpen = ref(false);
 const newProviderKind = ref<"host" | "manual">("host");
 const newHostProviderId = ref("");
-const newProviderName = ref("");
-const newProviderProtocol = ref<ImageProtocol>("openai-images");
-const newBaseUrl = ref("");
+/** 宿主供应商分支的名称。 */
+const newHostProviderName = ref("");
+const newPresetId = ref<ProviderPresetId>(DEFAULT_PRESET_ID);
 const newApiKey = ref("");
+/** 每个预设各自保存一份输入，切换预设时互不覆盖。 */
+const newPresetDrafts = reactive<Record<ProviderPresetId, { baseUrl: string; name: string }>>({
+  openai: { baseUrl: "", name: "" },
+  aliyun: { baseUrl: "", name: "" },
+  custom: { baseUrl: "", name: "" },
+});
 const providerKindOptions = [
   { label: "宿主供应商", value: "host" },
   { label: "手动供应商", value: "manual" },
@@ -1124,11 +1188,13 @@ const hostProviderOptions = computed(() =>
     value: provider.id,
   })),
 );
+const activePreset = computed(() => presetById(newPresetId.value));
+const activePresetDraft = computed(() => newPresetDrafts[newPresetId.value]);
 const canAddProvider = computed(() => {
   if (newProviderKind.value === "host") {
     return Boolean(newHostProviderId.value);
   }
-  return Boolean(newBaseUrl.value.trim());
+  return Boolean(activePresetDraft.value.baseUrl.trim());
 });
 
 function uniqueHostName(host: ProviderOption): string {
@@ -1149,49 +1215,84 @@ function uniqueHostName(host: ProviderOption): string {
   return name;
 }
 
+/** 手动供应商的默认名称：预设名优先，重名时加序号。 */
+function uniqueManualName(base: string): string {
+  const fallback =
+    base || `手动供应商 ${providers.filter((provider) => provider.kind === "manual").length + 1}`;
+  let name = fallback;
+  let index = 2;
+  while (providers.some((provider) => provider.name === name)) {
+    name = `${fallback} ${index}`;
+    index += 1;
+  }
+  return name;
+}
+
+/** 打开弹窗时把每个预设恢复成「预设默认值」，各自互不影响。 */
+function resetPresetDrafts() {
+  for (const preset of PROVIDER_PRESETS) {
+    newPresetDrafts[preset.id] = {
+      baseUrl: preset.prefillBaseUrl,
+      name: uniqueManualName(preset.defaultName),
+    };
+  }
+}
+
 function openAddProvider() {
   addProviderOpen.value = true;
   newApiKey.value = "";
-  newBaseUrl.value = "";
-  newProviderProtocol.value = "openai-images";
+  newPresetId.value = DEFAULT_PRESET_ID;
+  resetPresetDrafts();
+  // 类型固定从第一项「宿主供应商」开始；没有宿主时给出引导而不是偷偷切到手动。
+  newProviderKind.value = "host";
   const host = props.providers[0];
-  newProviderKind.value = host ? "host" : "manual";
   newHostProviderId.value = host?.id || "";
-  const manualCount = providers.filter((provider) => provider.kind === "manual").length;
-  newProviderName.value = host
-    ? uniqueHostName(host)
-    : `手动供应商 ${manualCount + 1}`;
+  newHostProviderName.value = host ? uniqueHostName(host) : "";
 }
 
 watch(
   () => [newProviderKind.value, newHostProviderId.value] as const,
   ([kind, hostId]) => {
-    if (kind === "manual") {
-      const manualCount = providers.filter((provider) => provider.kind === "manual").length;
-      newProviderName.value = `手动供应商 ${manualCount + 1}`;
-      return;
-    }
+    if (kind !== "host") return;
     const host = props.providers.find((provider) => provider.id === hostId);
-    if (host) newProviderName.value = uniqueHostName(host);
+    if (host) newHostProviderName.value = uniqueHostName(host);
   },
 );
 
-watch(newProviderProtocol, (protocol, previous) => {
-  const current = newBaseUrl.value.trim();
-  if (!current || current === baseUrlPlaceholder(previous)) {
-    newBaseUrl.value =
-      protocol === "dashscope-images"
-        ? DEFAULT_DASHSCOPE_BASE_URL
-        : "";
-  }
-});
+function choosePreset(id: ProviderPresetId) {
+  // 切预设只切换当前编辑对象，各自的输入状态都留在 newPresetDrafts 里。
+  newPresetId.value = id;
+}
+
+const currentPresetId = computed<ProviderPresetId>(() =>
+  matchPresetId({
+    protocol: currentProvider.value?.protocol,
+    baseUrl: currentProvider.value?.baseUrl,
+  }),
+);
+
+/** 已建供应商按「供应商 + 预设」记住各自改过的地址。 */
+const providerPresetDrafts = reactive<
+  Record<string, Partial<Record<ProviderPresetId, string>>>
+>({});
+
+function chooseCurrentPreset(id: ProviderPresetId) {
+  const provider = currentProvider.value;
+  if (!provider || provider.kind !== "manual") return;
+  const from = currentPresetId.value;
+  if (from === id) return;
+  const drafts = (providerPresetDrafts[provider.id] ||= {});
+  drafts[from] = provider.baseUrl;
+  provider.protocol = presetById(id).protocol;
+  provider.baseUrl = drafts[id] ?? presetById(id).prefillBaseUrl;
+}
 
 function addProvider() {
   if (newProviderKind.value === "host") {
     const host = props.providers.find((provider) => provider.id === newHostProviderId.value);
     if (!host) return;
     const id = `host:${host.id}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const name = newProviderName.value.trim() || uniqueHostName(host);
+    const name = newHostProviderName.value.trim() || uniqueHostName(host);
     providers.push({
       id,
       kind: "host",
@@ -1206,14 +1307,14 @@ function addProvider() {
     });
     selectedProviderId.value = id;
   } else {
-    const baseUrl = newBaseUrl.value.trim().replace(/\/+$/, "");
+    const baseUrl = activePresetDraft.value.baseUrl.trim().replace(/\/+$/, "");
     if (!baseUrl) return;
     const id = `manual:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const name = newProviderName.value.trim() || "手动供应商";
+    const name = activePresetDraft.value.name.trim() || "手动供应商";
     providers.push({
       id,
       kind: "manual",
-      protocol: newProviderProtocol.value,
+      protocol: activePreset.value.protocol,
       name,
       hostProviderId: "",
       baseUrl,
@@ -1490,7 +1591,7 @@ const formatOptions = computed(() =>
 .wb-settings-heading{margin-bottom:26px}.wb-settings h2{font-size:20px;font-weight:600;line-height:28px;margin:0}.wb-settings p{margin:6px 0 0;color:var(--gd-color-text-gray);font-size:13px;line-height:21px}
 .wb-settings-badge{font-size:11px;white-space:nowrap;color:var(--gd-color-text-gray);background:var(--gd-color-bg-hover);padding:3px 9px;border-radius:6px}
 .wb-settings-layout{display:grid;grid-template-columns:238px minmax(0,1fr);gap:26px;align-items:start}.wb-provider-list{position:sticky;top:0}.wb-settings-eyebrow{color:var(--gd-color-text-gray);font-size:12px;margin-bottom:12px}
-.wb-provider{width:100%;height:32px;display:flex;align-items:center;text-align:left;gap:6px;padding:0 8px;margin-bottom:2px;border:1px solid transparent;border-radius:8px;color:var(--gd-color-text);background:transparent;cursor:pointer;white-space:normal}.wb-provider:hover{background:var(--gd-color-sidebar-bg-hover);color:var(--gd-color-sidebar-text-hover)}.wb-provider.selected{background:var(--gd-color-sidebar-bg-active);color:var(--gd-color-sidebar-text-active)}.wb-provider:focus-visible{outline:2px solid var(--gd-color-primary);outline-offset:2px}
+.wb-provider{width:100%;height:32px;display:flex;align-items:center;text-align:left;gap:6px;padding:0 8px;margin-bottom:2px;border:1px solid transparent;border-radius:8px;color:var(--gd-color-text);background:transparent;cursor:pointer;white-space:normal}.wb-provider:hover{background:var(--gd-color-sidebar-bg-hover)!important;color:var(--gd-color-sidebar-text-hover)}.wb-provider.selected,.wb-provider.selected:hover{background:var(--gd-color-sidebar-bg-active)!important;color:var(--gd-color-sidebar-text-active)}.wb-provider:focus-visible{outline:2px solid var(--gd-color-primary);outline-offset:2px}
 .wb-provider-icon{display:flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;background:var(--gd-color-bg-hover);border-radius:6px;color:var(--gd-color-text-gray)}.wb-provider-icon svg{width:16px;height:16px}.wb-provider-copy{flex:1;min-width:0}.wb-provider-copy strong{font-size:13px;font-weight:500;display:block;line-height:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wb-provider-copy small{display:block;font-size:11px;color:var(--gd-color-text-gray);line-height:18px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wb-provider-count{flex:none;font-size:11px;color:var(--gd-color-text-gray);font-variant-numeric:tabular-nums}.wb-general-item{margin-bottom:2px}.wb-sidebar-divider{height:1px;background:var(--gd-color-border);margin:4px 10px 10px}.wb-provider-warn{flex:none;width:16px;height:16px;border-radius:50%;background:var(--gd-color-danger,#c44455);color:#fff;font-size:11px;line-height:16px;text-align:center}.wb-provider-note{padding:6px 10px}.wb-provider-add{margin-top:6px}.wb-settings-security{display:flex;gap:8px;border-top:1px solid var(--gd-color-border);margin:20px 10px 0;padding-top:16px;color:var(--gd-color-text-gray)}.wb-settings-security>svg{width:16px;height:16px;flex-shrink:0;margin-top:4px}.wb-settings-security p{font-size:11px;margin:0;line-height:19px}
 .wb-settings-content{min-width:0}.wb-settings-card{border:1px solid var(--gd-color-border);border-radius:10px;margin-bottom:18px;background:var(--gd-color-surface,#fff);overflow:hidden}.wb-settings-card>header{padding:19px 22px 0}.wb-settings h3{margin:0;font-size:15px;line-height:22px;font-weight:600}.wb-settings-card>header p{font-size:12px;margin-top:3px}.wb-settings-fields{padding:20px 22px;display:grid;gap:18px}.wb-settings-field{min-width:0;display:flex;flex-direction:column;gap:7px}.wb-settings-field :deep(.gd-view-switch){align-self:flex-start}.wb-settings-field :deep(.gd-input){background-color:var(--gd-color-input-bg,var(--gd-color-surface,#fff))}.wb-settings-field :deep(input:-webkit-autofill){-webkit-box-shadow:0 0 0 1000px var(--gd-color-input-bg,#fff) inset;-webkit-text-fill-color:var(--gd-color-text)}.wb-settings-field>label{font-size:13px;line-height:20px;height:20px;display:flex;align-items:center;gap:5px}.wb-settings-field label>span{font-size:11px;line-height:20px;color:var(--gd-color-text-gray);flex:none}.wb-settings-field>small{color:var(--gd-color-text-gray);font-size:11px;line-height:18px}.wb-settings-field :deep(.gd-input-number){width:100%}.wb-model-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.wb-model-toolbar :deep(.gd-input){flex:1;min-width:160px}.wb-model-list{max-height:280px;overflow:auto;border:1px solid var(--gd-color-border);border-radius:8px;background:var(--gd-color-surface,#fff)}.wb-model-row{display:flex;align-items:center;min-width:0;gap:10px;padding:5px 8px;border-radius:6px}.wb-model-row:hover{background:var(--gd-color-bg-hover)}.wb-model-row :deep(.gd-checkbox){flex:1;min-width:0}.wb-model-refs{display:flex;align-items:center;gap:6px;flex:none;color:var(--gd-color-text-gray);font-size:11px;line-height:16px}.wb-model-refs :deep(.gd-input){width:76px}.wb-model-remove{width:auto;height:24px;flex:none;padding:0 6px;border:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;gap:4px;background:transparent;color:var(--gd-color-text-gray);font-size:11px;line-height:16px;cursor:pointer}.wb-model-remove:hover{background:var(--gd-color-bg-hover);color:var(--gd-color-danger,#c44455)}.wb-model-remove svg{width:14px;height:14px}.wb-model-row :deep(.gd-checkbox__label){flex:1;min-width:0}.wb-model-name{flex:1;min-width:0;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.wb-model-empty{margin:0;padding:18px 12px;text-align:center;font-size:12px;color:var(--gd-color-text-gray)}.wb-model-add{display:flex;align-items:center;gap:8px}.wb-model-add :deep(.gd-input){flex:1;min-width:0}.wb-provider-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--gd-color-text-gray)}.wb-provider-empty{padding:28px 12px;border:1px dashed var(--gd-color-border);border-radius:8px;text-align:center}.wb-provider-empty p{margin:0 0 14px;color:var(--gd-color-text-gray);font-size:12px}.wb-key-clear{align-self:flex-start}
 .wb-settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.wb-settings-inline{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.wb-settings-wide{grid-column:1/-1}.wb-settings-card>footer{padding:12px 22px;border-top:1px solid var(--gd-color-border);font-size:11px;color:var(--gd-color-text-gray)}.wb-settings-footer-actions{display:flex;gap:8px}.wb-settings-toggle{margin:0 22px;padding:16px 0;border-top:1px solid var(--gd-color-border)}.wb-settings-toggle strong{font-size:13px;font-weight:400;display:block}.wb-settings-toggle small{color:var(--gd-color-text-gray);font-size:11px;line-height:18px;display:block;margin-top:4px}.wb-settings-toggle :deep(.gd-switch){flex-shrink:0}
@@ -1508,4 +1609,26 @@ const formatOptions = computed(() =>
 .wb-chat-model-copy small{color:var(--gd-color-text-gray);font-size:11px;line-height:18px}
 .wb-chat-model-control{display:flex;flex:none;width:360px;max-width:100%;min-width:0;flex-direction:column;gap:7px}
 @media(max-width:1000px){.wb-chat-model-field{flex-direction:column;align-items:stretch;gap:12px}.wb-chat-model-control{width:100%}}
+/* 品牌图标与「服务商」预设卡片 */
+.wb-brand-mark{display:block;width:16px;height:16px;color:var(--gd-color-text,#242424)}
+.wb-brand-mark :deep(svg){display:block;width:100%;height:100%}
+.wb-provider-icon .wb-brand-mark{width:18px;height:18px}
+.wb-brand-mark[data-brand="aliyun"]{color:#ff6a00}
+.wb-preset-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.wb-preset{display:flex;align-items:center;gap:10px;min-width:0;padding:9px 11px;border:1px solid var(--gd-color-border);border-radius:9px;background:var(--gd-color-surface,#fff);color:var(--gd-color-text);text-align:left;cursor:pointer;transition:border-color .15s ease,background-color .15s ease}
+/* 宿主 preview.css 的 button:hover 规则特异性很高，这里用 !important 保证
+   已选中态在悬停时依然显示选中底色，而不是等鼠标移开才变色。 */
+.wb-preset:hover{background:var(--gd-color-bg-hover)!important}
+.wb-preset.selected,
+.wb-preset.selected:hover,
+.wb-preset.selected:focus-visible{border-color:var(--gd-color-primary)!important;background:color-mix(in srgb,var(--gd-color-primary) 12%,var(--gd-color-surface,#fff))!important}
+.wb-preset:focus-visible{outline:2px solid var(--gd-color-primary);outline-offset:2px}
+.wb-preset-logo{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:7px;background:var(--gd-color-bg-hover);color:var(--gd-color-text-gray)}
+.wb-preset-logo :deep(svg){display:block;width:18px;height:18px}
+.wb-preset-logo[data-brand="aliyun"] :deep(svg){fill:#ff6a00}
+.wb-preset-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
+.wb-preset-copy strong{font-size:12.5px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wb-preset-copy small{font-size:10.5px;line-height:15px;color:var(--gd-color-text-gray);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wb-provider-dialog-hint{display:block;padding:8px 10px;border-radius:7px;background:var(--gd-color-bg-hover);color:var(--gd-color-text-gray);font-size:11px;line-height:18px}
+@media(max-width:720px){.wb-preset-grid{grid-template-columns:minmax(0,1fr)}}
 </style>

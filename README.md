@@ -35,7 +35,14 @@ mklink /J D:\AI\ai_chat\plugins\image-workbench D:\AI\guada_plugins\guada-plugin
 打开 **图片创作 → 设置**，所有配置都在这一页：
 
 - 供应商列表：可添加多个宿主供应商和手动 API；点击某个供应商编辑它。
-- 手动供应商：接口协议、名称、API 地址、API Key；每个手动供应商独立保存，Key 可单独清除。
+- 「添加供应商」默认停在第一项**宿主供应商**；宿主没有可用供应商时会给出引导，也可以切到手动供应商。
+- 手动供应商按**服务商预设**添加（预设即协议 + 默认地址 + 品牌图标）：
+  - **OpenAI 官方**：`openai-images`，地址预填 `https://api.openai.com/v1`；
+  - **阿里云百炼**：`dashscope-images`，地址预填 `https://dashscope.aliyuncs.com`（可改成业务空间域名）；
+  - **自定义 OpenAI 兼容**：`openai-images`，只给占位符 `https://api.example.com/v1`，地址自己填。
+  每个预设各自保存一份「名称 + 地址」：在自定义里改过的内容切走再切回仍然在，
+  切到 OpenAI / 阿里云时看到的是它们自己的默认值。已建供应商也按预设记住各自改过的地址。
+- 手动供应商：服务商、名称、API 地址、API Key；每个手动供应商独立保存，Key 可单独清除。
   - **OpenAI 图像兼容**：`/images/generations` 与 `/images/edits`，API 地址通常以 `/v1` 结尾。
   - **阿里云百炼 · DashScope**：API 地址填 `https://dashscope.aliyuncs.com` 或业务空间域名
     `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com`（不要带 `/api/v1` 或 `/compatible-mode/v1`）。
@@ -163,7 +170,7 @@ npm test
 
 ```json
 {
-  "version": "0.4.2",
+  "version": "0.4.3",
   "buildId": "20261213-163639-941",
   "builtAt": "2026-12-13T08:36:39.941Z",
   "hash": "f19628d3b893b2fc"
@@ -207,4 +214,6 @@ node scripts/mock-image-server.js 18081
   不会重建任务；取消时上游可能仍计费。
 - 目录图片暂不做缩略图，图库大时用 `loading="lazy"` 加载原图。
 - 侧栏图标当前由宿主统一显示拼图图标（`meta.icon` 尚未被 `GlobalSidebar` 消费）。
+- 界面里的 OpenAI / 阿里云品牌图形取自 simple-icons（CC0）官方字形，
+  分别内联在 `frontend/src/assets/brand/*.svg`，仅用于标识对应服务商；商标归各自厂商。
 - 全页工作台没有会话上下文，图库是插件级全局数据。
