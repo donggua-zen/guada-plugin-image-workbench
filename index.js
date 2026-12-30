@@ -11,7 +11,8 @@ const { AgentStore } = require("./lib/agent");
 const { AgentRunner } = require("./lib/agent-runner");
 const { ImageGenError, capabilities, generate, listModels, testConnection } = require("./lib/providers/openai-images");
 const dashscopeImages = require("./lib/providers/dashscope-images");
-const { getUpload } = require("./lib/uploads");
+const { getUpload, saveUpload } = require("./lib/uploads");
+const { readReferenceImage } = require("./lib/ref-image");
 const { registerRoutes } = require("./lib/routes");
 const templatesLib = require("./lib/templates");
 const { createBatchPlan } = require("./lib/batches");
@@ -146,7 +147,7 @@ class ImageWorkbenchPlugin {
     this.manifest = {
       id: PLUGIN_ID,
       name: "图片创作工作台",
-      version: "0.4.3",
+      version: "0.4.4",
       description: "OpenAI 兼容 / 阿里云百炼生图工作台：文生图、图生图、局部重绘、参数面板与本地图库",
       author: "donggua-zen",
       category: "user",
@@ -268,8 +269,17 @@ class ImageWorkbenchPlugin {
             description: "Optional number of images, 1 to 4.",
             required: false,
           },
+          reference_image: {
+            type: "string",
+            description:
+              "Optional path to an existing image to edit (image-to-image). " +
+              "Accepts a path relative to the session workspace, an absolute path inside the " +
+              "session directory or workspace, or a 'sessions/<id>/images/...' reference. " +
+              "Omit for plain text-to-image.",
+            required: false,
+          },
         },
-        execute: (args, _call, signal) => this.runChatTool(args, signal),
+        execute: (args, call, signal) => this.runChatTool(args, signal, call),
       });
     } catch (error) {
       console.error(`[${PLUGIN_ID}] register chat tool failed:`, error?.message || error);
@@ -277,7 +287,7 @@ class ImageWorkbenchPlugin {
     }
   }
 
-  async runChatTool(args = {}, signal) {
+  async runChatTool(args = {}, signal, call = null) {
     await this.ensureReady();
     const cfg = await this.readConfig();
     if (!cfg.chatToolEnabled) throw new Error("会话生图未启用");
@@ -289,6 +299,22 @@ class ImageWorkbenchPlugin {
     }
     const prompt = String(args.prompt || "").trim();
     if (!prompt) throw new Error("prompt 不能为空");
+
+    // 传入 reference_image 时按图生图跑：先读文件，再入库成 uploadId 复用既有链路。
+    const referenceInput = String(args.reference_image || "").trim();
+    let mode = "text";
+    let references = [];
+    if (referenceInput) {
+      const session = call?.session || null;
+      const image = await readReferenceImage(referenceInput, {
+        workspacePath: session?.workspacePath,
+        sessionId: session?.sessionId,
+      });
+      const meta = await saveUpload(this.workDir, image.buffer, image.name);
+      references = [{ uploadId: meta.id }];
+      mode = "image";
+    }
+
     const modelProvider = (cfg.imageProviders || []).find(
       (provider) => provider.id === model.providerConfigId,
     );
@@ -300,7 +326,7 @@ class ImageWorkbenchPlugin {
     const count = clampInt(args.count, prefs.count, 1, caps.maxCount || 4);
     const size = caps.sizes[ratio] ? caps.sizes[ratio].join("x") : cfg.defaultSize;
     const started = await this.startGeneration({
-      mode: "text",
+      mode,
       prompt,
       ratio,
       size,
@@ -311,6 +337,7 @@ class ImageWorkbenchPlugin {
       compression: prefs.compression,
       moderation: prefs.moderation,
       imageModelId: model.id,
+      references,
     });
     const snapshot = await this.waitForGeneration(started, signal);
     const images = Array.isArray(snapshot?.result?.images) ? snapshot.result.images : [];

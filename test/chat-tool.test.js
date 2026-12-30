@@ -153,3 +153,112 @@ test("会话生图的模型被删掉时直接报错，不静默改用其它模�
   );
   assert.equal(calls.length, 0, "模型不可用时不应发起生成");
 });
+
+const ONE_PIXEL_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function makeReferenceFixture() {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "iw-chat-ref-"));
+  const workspace = path.join(workDir, "workspace");
+  fs.mkdirSync(path.join(workspace, "img"), { recursive: true });
+  const imagePath = path.join(workspace, "img", "ref.png");
+  fs.writeFileSync(imagePath, ONE_PIXEL_PNG);
+  const textPath = path.join(workspace, "img", "note.txt");
+  fs.writeFileSync(textPath, "not an image");
+  return { workDir, workspace, imagePath, textPath };
+}
+
+test("会话生图工具对外提供 reference_image 参数", async () => {
+  const { plugin, registrations } = makePlugin({
+    chatToolEnabled: true,
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1" },
+    ],
+    imageModels: [{ providerConfigId: "host:p1", model: "image-a" }],
+    chatToolModelId: "host:p1:image-a",
+  });
+  await plugin.syncChatToolRegistration();
+  const params = registrations[0].parameters;
+  assert.ok(params.reference_image, "tool should expose reference_image");
+  assert.equal(params.reference_image.type, "string");
+  assert.equal(params.reference_image.required, false);
+  assert.doesNotMatch(registrations[0].description, /model/i);
+});
+
+test("传 reference_image 时按图生图跑，并把文件入库成 uploadId", async () => {
+  const fixture = makeReferenceFixture();
+  const { plugin } = makePlugin({
+    chatToolEnabled: true,
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1" },
+    ],
+    imageModels: [{ providerConfigId: "host:p1", model: "image-a" }],
+    chatToolModelId: "host:p1:image-a",
+  });
+  const calls = [];
+  stubGeneration(plugin, calls);
+  plugin.workDir = fixture.workDir;
+  try {
+    const result = await plugin.runChatTool(
+      { prompt: "改成水彩风", reference_image: "img/ref.png" },
+      undefined,
+      { session: { workspacePath: fixture.workspace, sessionId: "s1" } },
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].mode, "image", "参考图存在时应走图生图");
+    assert.equal(calls[0].references.length, 1);
+    const uploadId = calls[0].references[0].uploadId;
+    assert.ok(uploadId, "reference should be stored as uploadId");
+    const stored = path.join(fixture.workDir, "uploads", `${uploadId}.png`);
+    assert.ok(fs.existsSync(stored), "reference image should be copied into uploads");
+    assert.equal(result.success, true);
+  } finally {
+    fs.rmSync(fixture.workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
+
+test("reference_image 只允许会话目录或工作区内的文件", async () => {
+  const fixture = makeReferenceFixture();
+  const { plugin } = makePlugin({
+    chatToolEnabled: true,
+    imageProviders: [
+      { id: "host:p1", kind: "host", hostProviderId: "p1", name: "P1" },
+    ],
+    imageModels: [{ providerConfigId: "host:p1", model: "image-a" }],
+    chatToolModelId: "host:p1:image-a",
+  });
+  const calls = [];
+  stubGeneration(plugin, calls);
+  plugin.workDir = fixture.workDir;
+  try {
+    const outside = path.join(os.tmpdir(), "iw-outside-ref.png");
+    fs.writeFileSync(outside, ONE_PIXEL_PNG);
+    try {
+      await assert.rejects(
+        () =>
+          plugin.runChatTool(
+            { prompt: "改图", reference_image: outside },
+            undefined,
+            { session: { workspacePath: fixture.workspace, sessionId: "s1" } },
+          ),
+        /可读范围/,
+      );
+    } finally {
+      fs.rmSync(outside, { force: true });
+    }
+    await assert.rejects(
+      () =>
+        plugin.runChatTool(
+          { prompt: "改图", reference_image: "img/note.txt" },
+          undefined,
+          { session: { workspacePath: fixture.workspace, sessionId: "s1" } },
+        ),
+      /不是有效图片/,
+    );
+    assert.equal(calls.length, 0, "非法参考图不应发起生成");
+  } finally {
+    fs.rmSync(fixture.workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
+});
